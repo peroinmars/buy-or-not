@@ -15,24 +15,50 @@ const store = {
 };
 const tri = up => `<svg width="11" height="10" viewBox="0 0 11 10" aria-hidden="true" style="margin-left:5px"><path fill="currentColor" d="${up ? 'M5.5 0 11 10H0z' : 'M5.5 10 0 0h11z'}"/></svg>`;
 const cross = n => `<svg width="${n}" height="${n}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3l14 14M17 3 3 17"/></svg>`;
-/* 마트에서 흔히 파는 양. [버튼 글자, 양(kg 또는 개)] */
+/* 화면에 보여 줄 단위와 그 무게(g). 100g이나 1kg으로 조사된 값을 마트에서 사는 단위로 환산한다.
+   한 통의 무게는 가락시장에 가장 많이 들어오는 상자로 잡았다. 양상추는 10kg에 12통, 적채는 8kg에 6통 */
+const UNIT = {
+  lettuce: { unit: '4kg', g: 4000 },
+  iceberg: { unit: '1통', g: 10000 / 12, more: 6, box: '10kg 상자에 12통' },
+  tomato: { unit: '5kg', g: 5000 },
+  cabbage: { unit: '1통', g: 8000 / 6, box: '8kg 상자에 6통' },
+};
+/* 마트에서 흔히 파는 양. [버튼 글자, 양(kg, 통 또는 개)] */
 const PACK = {
-  lettuce: [['500g', .5], ['1kg', 1], ['2kg', 2], ['4kg', 4]],
-  iceberg: [['1통, 약 830g', .83], ['1kg', 1], ['10kg', 10]],
-  tomato: [['1kg', 1], ['5kg', 5], ['10kg', 10]],
-  cabbage: [['1kg', 1], ['8kg', 8], ['15kg', 15]],
+  lettuce: [['4kg', 4], ['2kg', 2], ['1kg', 1]],
+  iceberg: [['1통', 1], ['6통', 6], ['12통', 12]],
+  tomato: [['5kg', 5], ['10kg', 10], ['1kg', 1]],
+  cabbage: [['1통', 1], ['2통', 2], ['6통', 6]],
   kiwi: [['10개', 10], ['30개', 30], ['100개', 100]],
   kiwiKg: [['10개, 약 1kg', 1], ['5kg', 5], ['10kg', 10]],
 };
+function present(d) { // 받은 자료를 보여 줄 단위로 바꾼 사본을 만든다
+  const c = JSON.parse(JSON.stringify(d));
+  for (const it of c.items) for (const k of ['retail', 'wholesale', 'auction']) {
+    const s = it[k], u = UNIT[it.id]; if (s?.kind !== 'g') continue;
+    s.g = s.base; if (!u) continue; // g: 보여 주는 단위 하나의 무게
+    const f = u.g / s.base, head = u.unit === '1통';
+    s.from = { unit: s.unit, price: s.price };
+    for (const x of ['price', 'd1', 'w1', 'm1', 'y1']) if (s[x]) s[x] *= f;
+    s.series = (s.series || []).map(([a, b]) => [a, b * f]);
+    Object.assign(s, { unit: u.unit, g: u.g, base: head ? 1 : u.g, kind: head ? 'ea' : 'g' });
+  }
+  return c;
+}
 
 let data = null, cur = null, lastFetch = 0, gone = null, homeY = 0;
 let view = {}, draft = {}, log = store.get('vp.log.v1', {});
 const home = $('#home'), detail = $('#detail'), wide = matchMedia('(min-width:900px)');
 const main = it => it.auction && (!it.retail || late(it.retail)) ? it.auction : it.retail || it.auction; // 소매 조사가 쉬는 철에는 경매가를 쓴다
+const several = (it, s) => UNIT[it.id]?.more ? `${UNIT[it.id].more}통 ${won(s.price * UNIT[it.id].more)}` : ''; // 여러 통 값
 const both = it => main(it) === it.retail && it.wholesale; // 소매가와 도매가를 바꿔 볼 수 있는지
 const shown = it => view[it.id] === 'wholesale' && both(it) ? it.wholesale : main(it);
-const logUnit = (it, x) => x.u || (it.id === 'kiwi' ? '10개' : main(it).unit); // 산 가격을 적을 때의 단위
-const unitName = u => /개$/.test(u) ? '개' : 'kg';
+const counted = u => /(개|통)$/.exec(u)?.[1] || 'kg'; // 양을 무엇으로 세는지
+const wrote = (it, x) => counted(x.u || (it.id === 'kiwi' ? '10개' : '1kg')); // 산 가격을 적을 때 센 단위
+function logPer(it, x) { // 예전에 적은 가격을 지금 보여 주는 단위의 값으로 바꾼다. 무게를 모르는 개수는 개수끼리만 견준다
+  const s = main(it), c = wrote(it, x), g = c === 'kg' ? x.q * 1000 : c === '통' ? x.q * UNIT[it.id].g : 0;
+  return g && s.g ? x.w / g * s.g : c === '개' && counted(s.unit) === '개' ? x.w / x.q * s.base : null;
+}
 const kindName = (it, s) => s === it.auction ? '경매가' : s === it.wholesale ? '도매가' : '소매가';
 
 /* 작년 값이 없으면 나누지 않고 0으로 둔다. 0이면 별도 배수도 보여 주지 않는다 */
@@ -87,7 +113,7 @@ function renderHome() {
     const h = Math.round(Math.min(180, Math.max(82, 97 * (r > 0 ? r : 1) ** .68)));
     return `<a class="layer i-${esc(it.id)}" href="#${esc(it.id)}" style="--h:${h}px"${it.id === cur ? ' aria-current="true"' : ''}>
       <span class="nm">${esc(it.name)}<small>${esc(sort(it))} ${kindName(it, s)}</small></span>${stars(r)}
-      <span class="pr">${won(s.price)}<small>/${esc(s.unit)}</small></span><span class="tr">${versus(r).chip}<br>${late(s) ? `${day(s.date)} 값` : m ? moving(m) : s.span === 'year' ? '올해 평균값' : ''}</span></a>`;
+      <span class="pr">${won(s.price)}<small>/${esc(s.unit)}</small></span>${several(it, s) ? `<span class="sb">${several(it, s)}</span>` : ''}<span class="tr">${versus(r).chip}<br>${late(s) ? `${day(s.date)} 값` : m ? moving(m) : s.span === 'year' ? '올해 평균값' : ''}</span></a>`;
   };
   $('#layers').innerHTML = its.filter(it => it.id !== 'kiwi').map(layer).join('');
   $('#juice').innerHTML = its.filter(it => it.id === 'kiwi').map(layer).join('');
@@ -104,22 +130,22 @@ function renderDetail() {
   const s = shown(it), year = s.span === 'year', kn = kindName(it, s), old = late(s), v = versus(ratio(s));
   const rows = (year ? [['올해 평균', s.price], ['작년 평균', s.y1]] : [[old ? day(s.date) : '지금', s.price], ['일주일 전', s.w1], ['한 달 전', s.m1], ['작년 이맘때', s.y1]]).filter(x => x[1]);
   const max = Math.max(...rows.map(x => x[1])), L = lead(it), m = move(L);
-  const d = draft[it.id] ||= { won: '', qty: '' }, ea = main(it).kind === 'ea';
+  const d = draft[it.id] ||= { won: '', qty: '' }, cu = counted(main(it).unit);
   const idx = season(it)?.idx, ok = idx ? idx.map((x, i) => [x, i + 1]).filter(x => x[0]) : [];
   const mx = ok.length && ok.reduce((a, b) => b[0] > a[0] ? b : a), mn = ok.length && ok.reduce((a, b) => b[0] < a[0] ? b : a);
   detail.className = 'i-' + it.id;
   detail.innerHTML = `
   <div class="head"><h2>${esc(it.name)}${it.variety ? ` <span style="font-weight:400;font-size:16px">${esc(sort(it, s))}</span>` : ''}</h2><button class="x" id="close" aria-label="닫기">${cross(20)}</button>
-    <p class="big">${won(s.price)}<small>${esc(s.unit)} ${kn}</small></p><p class="rate">${stars(ratio(s), 24)}${m ? `<span>${kindName(it, L)} ${moving(m)}</span>` : ''}</p><p class="say">${(year || old ? [trend(s), v.say] : [v.say, trend(s)]).filter(Boolean).join('. ')}</p></div>
+    <p class="big">${won(s.price)}<small>${esc(s.unit)} ${kn}${several(it, s) ? `, ${several(it, s)}` : ''}</small></p><p class="rate">${stars(ratio(s), 24)}${m ? `<span>${kindName(it, L)} ${moving(m)}</span>` : ''}</p><p class="say">${(year || old ? [trend(s), v.say] : [v.say, trend(s)]).filter(Boolean).join('. ')}</p></div>
   <div class="body">
     <section><h3>${year ? '올해와 작년' : '지금과 그때'}</h3>
       ${both(it) ? `<div class="seg" style="margin-top:12px"><button data-v="retail" aria-pressed="${s === it.retail}">소매가</button><button data-v="wholesale" aria-pressed="${s === it.wholesale}">도매가</button></div>` : ''}
       <dl class="cmp">${rows.map(([n, x], i) => `<dt class="${i ? '' : 'now'}">${n}</dt><dd><i style="width:${(x / max * 66).toFixed(1)}%"></i><b>${won(x)}</b></dd>`).join('')}</dl>
       ${hints(it)}</section>
     <section class="calc"><h3>마트 가격 비교</h3>
-      <div class="chips">${PACK[it.id === 'kiwi' && !ea ? 'kiwiKg' : it.id].map(([n, q]) => `<button data-q="${q}" aria-pressed="${+d.qty === q}">${n}</button>`).join('')}</div>
+      <div class="chips">${PACK[it.id === 'kiwi' && cu === 'kg' ? 'kiwiKg' : it.id].map(([n, q]) => `<button data-q="${q}" aria-pressed="${+d.qty === q}">${n}</button>`).join('')}</div>
       <div class="fields"><label>마트 가격<span><input id="f-won" inputmode="numeric" autocomplete="off" value="${esc(d.won)}"><em>원</em></span></label>
-        <label>양<span><input id="f-qty" inputmode="decimal" autocomplete="off" value="${esc(d.qty)}"><em>${ea ? '개' : 'kg'}</em></span></label></div>
+        <label>양<span><input id="f-qty" inputmode="decimal" autocomplete="off" value="${esc(d.qty)}"><em>${cu}</em></span></label></div>
       <div class="res" id="res" aria-live="polite" aria-atomic="true"></div>
       <button class="save" id="save">이 가격 기록하기</button><div id="logs"></div></section>
     ${s.series?.length > 2 ? `<section><div class="row"><h3>최근 ${kn} 흐름</h3><output id="o-line"></output></div><svg class="plot" id="line" role="img" aria-label="${esc(it.name)} 최근 ${kn}. ${day(s.series[0][0])} ${won(s.series[0][1])}에서 ${day(s.series.at(-1)[0])} ${won(s.series.at(-1)[1])}"></svg></section>` : ''}
@@ -127,6 +153,7 @@ function renderDetail() {
       <div class="mon" id="mon">${idx.map((x, i) => `<button data-m="${i}" class="${i === new Date().getMonth() ? 'cur' : ''}${x ? '' : ' none'}" aria-label="${i + 1}월 ${x ? `평소의 ${(x / 100).toFixed(1)}배` : '자료 없음'}"><i style="height:${x ? (x / mx[0] * 100).toFixed(1) : 0}%"></i>${i + 1}</button>`).join('')}</div>
       <div class="row" style="margin-top:8px"><output id="o-mon"></output></div></section>` : ''}
     <section class="src"><p>${main(it) === it.auction ? `${it.variety ? '지금은 그린 키위의 정부 소매 조사가 쉬는 때라' : '정부 소매 조사에 없는 품목이라'} 도매시장 경매가를 보여 줘요. 마트 값은 보통 이보다 비싸요.` : '소매가는 전국 전통시장과 대형마트를 조사한 평균이에요. 식자재 마트 값과는 차이가 날 수 있어요.'}${main(it).note || it.note ? ' ' + esc(main(it).note || it.note) : ''}</p>
+      ${s.from && s.from.unit !== s.unit ? `<p>${esc(s.from.unit)}에 ${won(s.from.price)}으로 ${s === it.auction ? '거래된' : '조사된'} 값을 ${esc(s.unit)}으로 환산했어요.${UNIT[it.id].box ? ` 가락시장에 가장 많이 들어오는 크기(${UNIT[it.id].box})로 계산해서 한 통은 ${s.g < 1000 ? `${Math.round(s.g)}g` : `${(s.g / 1000).toFixed(1)}kg`}이에요.` : ''}</p>` : ''}
       <p>별은 작년 이맘때와 비교해 매겨요. 비슷하면 셋, 10% 넘게 싸면 넷, 25% 넘게 싸면 다섯이에요. 10% 넘게 비싸면 둘, 30% 넘게 비싸면 하나예요. 흐름은 최근 닷새 평균을 그 앞 닷새와 비교해요.</p>
       <p>자료: ${(main(it).sources || it.sources).map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join(', ')}</p></section>
   </div>`;
@@ -157,7 +184,7 @@ function hints(it) {
 function read(it) {
   const d = draft[it.id], w = Number(String(d.won).replace(/[^\d.]/g, '')), q = Number(String(d.qty).replace(',', '.').replace(/[^\d.]/g, '')), s = main(it);
   if (!(w > 0 && q > 0)) return null;
-  return { w, q, per: w / (s.kind === 'ea' ? q / s.base : q * 1000 / s.base) };
+  return { w, q, per: w / (s.kind === 'ea' ? q / s.base : q * 1000 / s.base) }; // 보여 주는 단위 하나의 값
 }
 function calc() {
   const it = data.items.find(x => x.id === cur), s = main(it), c = read(it), box = $('#res');
@@ -172,13 +199,13 @@ function calc() {
     b = pct(r - 1) < 3 ? `${n}과 비슷해요` : `${n}보다 ${pct(r - 1)}% ${r < 1 ? '싸요' : '비싸요'}`;
     if (it.wholesale && s.kind === 'g') { const w = c.per / s.base / (it.wholesale.price / it.wholesale.base) - 1; a.push(pct(w) < 3 ? '도매가와 비슷해요.' : `도매가보다는 ${pct(w)}% ${w < 0 ? '싸요' : '비싸요'}.`); }
   }
-  const p = (log[it.id] || []).find(x => logUnit(it, x) === s.unit);
-  if (p) { const g = c.per / p.per - 1; a.push(pct(g) < 1 ? `지난번(${day(p.d)})과 같아요.` : `지난번(${day(p.d)})보다 ${pct(g)}% ${g < 0 ? '싸요' : '비싸요'}.`); }
+  const p = (log[it.id] || []).find(x => logPer(it, x));
+  if (p) { const g = c.per / logPer(it, p) - 1; a.push(pct(g) < 1 ? `지난번(${day(p.d)})과 같아요.` : `지난번(${day(p.d)})보다 ${pct(g)}% ${g < 0 ? '싸요' : '비싸요'}.`); }
   box.innerHTML = `<b>${b}</b><p>${a.join(' ')}</p>`;
 }
 function logs() {
-  const it = data.items.find(x => x.id === cur), L = log[it.id] || [], unit = x => logUnit(it, x);
-  $('#logs').innerHTML = (L.length ? `<ul class="log">${L.slice(0, 8).map((x, i) => `<li><span>${day(x.d)}</span><div><b>${won(x.w)}</b> ${esc(x.q)}${unitName(unit(x))}<br><span>${esc(unit(x))}에 ${won(x.per)}</span></div><button data-del="${i}" aria-label="${day(x.d)} 기록 지우기">${cross(14)}</button></li>`).join('')}</ul>` : '')
+  const it = data.items.find(x => x.id === cur), L = log[it.id] || [], u = main(it).unit;
+  $('#logs').innerHTML = (L.length ? `<ul class="log">${L.slice(0, 8).map((x, i) => `<li><span>${day(x.d)}</span><div><b>${won(x.w)}</b> ${esc(x.q)}${wrote(it, x)}<br><span>${logPer(it, x) ? `${esc(u)}에 ${won(logPer(it, x))}` : `${esc(x.u || '10개')}에 ${won(x.per)}`}</span></div><button data-del="${i}" aria-label="${day(x.d)} 기록 지우기">${cross(14)}</button></li>`).join('')}</ul>` : '')
     + (gone?.id === it.id ? '<div class="chips" style="margin-top:10px"><button id="undo">지운 기록 되돌리기</button></div>' : '');
 }
 
@@ -255,9 +282,9 @@ async function load() {
   try {
     const r = await fetch('data.json', { cache: 'no-store' }); if (!r.ok) throw new Error(r.status);
     const d = await r.json();
-    if (!data || d.generatedAt !== data.generatedAt) { data = d; store.set('vp.data.v1', d); render(); }
+    if (!data || d.generatedAt !== data.generatedAt) { data = present(d); store.set('vp.data.v1', d); render(); }
   } catch {
-    if (!data && (data = store.get('vp.data.v1', null))) render();
+    const old = store.get('vp.data.v1', null); if (!data && old) { data = present(old); render(); }
     if (!data) { $('#asof').textContent = ''; $('#finding').textContent = '시세를 불러오지 못했어요'; $('#tip').textContent = '인터넷 연결을 확인하고 다시 열어 주세요.'; }
   }
 }

@@ -9,6 +9,7 @@ const BASE = process.env.API_BASE || 'https://apis.data.go.kr/B552845';
 const KEY = (process.env.DATA_GO_KR_KEY || '').trim();
 const DATA = new URL('../public/data.json', import.meta.url), CACHE = new URL('../cache/auction.json', import.meta.url);
 const NOW = process.env.NOW ? Date.parse(process.env.NOW) : Date.now();
+const WAIT = (process.env.RETRY_WAIT || '1500,5000,12000').split(',').map(Number); // 연결이 끊기면 이만큼씩(밀리초) 쉬었다가 다시 부른다
 const MAX_CALLS = Number(process.env.MAX_CALLS || 700), DEADLINE = Date.now() + Number(process.env.MAX_MINUTES || 12) * 6e4;
 
 const SURVEY = [
@@ -58,7 +59,7 @@ async function get(path, params, page) {
   const name = SERVICE[path.split('/')[0]] || path;
   const url = `${BASE}/${path}?serviceKey=${KEY.includes('%') ? KEY : encodeURIComponent(KEY)}&${new URLSearchParams({ pageNo: page, numOfRows: 1000, ...params })}`;
   let last;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i <= WAIT.length; i++) {
     if (++calls > MAX_CALLS || Date.now() > DEADLINE) throw new ApiError('이번 실행에서 쓸 횟수나 시간을 다 썼어요. 나머지는 다음 실행에서 채워요.', true);
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(25000) }), t = await r.text(), g = gate(t, name, r.status);
@@ -70,7 +71,7 @@ async function get(path, params, page) {
     } catch (e) {
       last = e instanceof ApiError ? e : new ApiError(`${name}: ${e.name === 'TimeoutError' ? '응답이 늦어요' : e instanceof SyntaxError ? '알 수 없는 형식의 응답이에요' : '연결하지 못했어요'}`);
       if (last.fatal) break;
-      await sleep(700 * (i + 1));
+      if (i < WAIT.length) await sleep(WAIT[i]);
     }
   }
   throw last;
@@ -213,18 +214,6 @@ async function auction(data, cache) {
   return miss;
 }
 
-/* 양상추와 적채가 한 상자에 몇 통씩 올라오는지 한 번 살펴본다 (임시) */
-async function peek(cache) {
-  for (const id of ['iceberg', 'cabbage']) for (const span of [['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24'], ['2026-08-05', '2026-08-12'], ['2025-12-23', '2025-12-24']]) {
-    const by = {}, c = cache.codes[id]; let all = 0, keys = null;
-    for (const date of span) for (const x of await rows('katSale/trades', { returnType: 'json', 'cond[trd_clcln_ymd::EQ]': date, 'cond[whsl_mrkt_cd::EQ]': cache.market, 'cond[gds_lclsf_cd::EQ]': c.l, 'cond[gds_mclsf_cd::EQ]': c.m })) {
-      keys ||= Object.keys(x).join(' '); const kg = num(x.unit_tot_qty) || 0, k = (by[`${Number(x.unit_qty)}${x.unit_nm} ${x.pkg_nm} ${x.sz_nm}`.replace(/\s+/g, ' ')] ||= { n: 0, kg: 0, won: 0 }); k.n++; k.kg += kg; k.won += num(x.totprc) || 0; all += kg;
-    }
-    log(`  ${id} ${span[0]}~${span.at(-1)} ${Math.round(all)}kg: ${Object.entries(by).sort((a, b) => b[1].kg - a[1].kg).slice(0, 22).map(([n, k]) => `${n} ${(k.kg / all * 100).toFixed(1)}% ${Math.round(k.won / k.kg)}원/kg`).join(' | ')}`);
-    if (id === 'iceberg' && span[0] === '2026-12-21') log(`  항목: ${keys}`);
-  }
-}
-
 /* ---------- 실행 ---------- */
 if (!KEY) { console.error('DATA_GO_KR_KEY가 비어 있어요. GitHub 저장소의 Secrets에 인증키를 넣어 주세요.'); process.exit(1); }
 const data = JSON.parse(await readFile(DATA, 'utf8')), cache = await readFile(CACHE, 'utf8').then(JSON.parse).catch(() => ({}));
@@ -232,7 +221,6 @@ const name = id => data.items.find(x => x.id === id).name, missed = [], failed =
 for (const [label, run, ids] of [['KAMIS 시세', () => survey(data), SURVEY.map(x => x.id)], ['가락시장 경매', () => auction(data, cache), AUCTION.map(x => x.id)]]) {
   try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.filter(id => label.startsWith('KAMIS') || !data.items.find(x => x.id === id).retail).map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
 }
-try { await peek(cache); } catch (e) { log(`상자 살펴보기 실패: ${e.message}`); }
 await mkdir(new URL('.', CACHE), { recursive: true });
 await writeFile(CACHE, JSON.stringify(cache));
 if (failed.length < 2) {
