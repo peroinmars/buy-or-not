@@ -5,7 +5,7 @@ on:
   push:
     branches: ['**']
   schedule:
-    - cron: '17 * * * *' # 매시간 17분. GitHub 예약은 늦거나 빠질 수 있어서 자주 확인한다
+    - cron: '23 * * * *' # 매시간 23분. GitHub 예약은 늦거나 빠질 수 있어서 자주 확인한다
   workflow_dispatch:
 
 permissions:
