@@ -1,5 +1,5 @@
 // 도매가가 크게 움직이면 폰으로 알림을 보낸다. collect.mjs가 시세를 받은 뒤에 부른다.
-//  - 폰 등록: 앱의 '알림 받기'가 알림 주소를 잠가 ntfy.sh에 맡기면(12시간 뒤 지워진다) 여기서 찾아와 연다
+//  - 폰 등록: 앱의 '알림 받기'가 알림 주소를 잠가 공개 전달 서비스(MAIL)에 맡기면(12시간 뒤 지워진다) 여기서 찾아와 연다
 //  - 열쇠: 따로 저장하지 않고 공공데이터포털 인증키에서 만들어 쓴다. 거꾸로 인증키를 알아낼 수는 없다
 //  - 발송: 웹 푸시 표준(RFC 8291, 8292). 따로 설치할 것은 없다
 import { createCipheriv, createDecipheriv, createECDH, createHash, createPrivateKey, hkdfSync, randomBytes, sign } from 'node:crypto';
@@ -13,7 +13,8 @@ export const RULES = {
   tomato: { from: 'wholesale', jump: .10, run: .10, again: .15 },
   iceberg: { from: 'auction', mean: .30, again: .30, unit: '6통', times: 5 }, // 6통은 5kg쯤이라 1kg 값에 5를 곱한다
 };
-const NTFY = process.env.NTFY || 'https://ntfy.sh', REPO = process.env.GITHUB_REPOSITORY || 'peroinmars/buy-or-not';
+/* 맡아 주는 곳. 한 곳이 멈춰도 되게 세 곳에 함께 맡긴다. ntfy.sh는 2026년 12월 17일부터 다른 웹사이트에서 보내는 글을 막아서 쓸 수 없다 */
+const MAIL = (process.env.NTFY || 'https://ntfy.envs.net,https://ntfy.hostux.net,https://ntfy.adminforge.de').split(','), REPO = process.env.GITHUB_REPOSITORY || 'peroinmars/buy-or-not';
 const SITE = process.env.SITE || `https://${REPO.split('/')[0]}.github.io/${REPO.split('/')[1]}/`;
 const PUSH = /^https:\/\/([a-z0-9-]+\.)*(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)\//; // 알려진 알림 서버로만 보낸다
 const ended = r => r.status === 404 || r.status === 410 || /BadDeviceToken|Unregistered/i.test(r.why); // 알림을 껐거나 앱을 지운 폰, 없는 폰
@@ -95,12 +96,14 @@ export async function alerts({ data, key, now, log, root }) {
   const old = await read('cache/phones.json', {}), gone = Object.fromEntries(Object.entries(old.gone || {}).filter(([, d]) => days(today, d) <= 2)), phones = [];
   for (const x of old.list || []) try { phones.push({ ...unseal(x.box, box), ...x }); } catch { /* 인증키가 바뀌면 옛 등록은 열리지 않는다. 앱을 열면 새 열쇠로 다시 등록된다 */ }
   const drop = (x, r) => { phones.splice(phones.indexOf(x), 1); gone[x.id] = today; log(`  폰 ${x.id.slice(0, 6)}: 알림을 껐거나 지워져서 뺐어요 (${r.status})`); };
-  let mail = [], sent = 0;
-  try {
-    const r = await fetch(`${NTFY}/${topic}/json?poll=1&since=all`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`응답 ${r.status}`);
-    mail = (await r.text()).split('\n').flatMap(l => { try { const m = JSON.parse(l); return m.event === 'message' && typeof m.message === 'string' ? [m.message] : []; } catch { return []; } }).slice(-60);
-  } catch (e) { log(`  새로 등록한 폰이 있는지 확인하지 못했어요. ${e.message}`); }
-  for (const m of mail) {
+  let sent = 0;
+  const mail = await Promise.all(MAIL.map(async u => {
+    try {
+      const r = await fetch(`${u}/${topic}/json?poll=1&since=all`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`응답 ${r.status}`);
+      return (await r.text()).split('\n').flatMap(l => { try { const m = JSON.parse(l); return m.event === 'message' && typeof m.message === 'string' ? [m.message] : []; } catch { return []; } }).slice(-60);
+    } catch (e) { log(`  ${new URL(u).host}에 새로 등록한 폰이 있는지 확인하지 못했어요. ${e.message}`); return []; }
+  }));
+  for (const m of new Set(mail.flat())) {
     let x; try { x = { ...unseal(m, box), box: m.trim(), at: today }; } catch { continue; } // 남이 넣은 글은 열리지 않는다
     x.id = hash(x.e); if (phones.some(y => y.id === x.id) || gone[x.id]) continue;
     if (phones.length >= MAX) { log('  등록한 폰이 너무 많아 더 받지 않았어요'); break; }
@@ -123,7 +126,7 @@ export async function alerts({ data, key, now, log, root }) {
   if (JSON.stringify(done) !== was) await writeFile(at('cache/alerts.json'), JSON.stringify(done, null, 1));
   const list = phones.map(({ id, at, box }) => ({ id, at, box })), next = JSON.stringify({ list, gone });
   if (next !== JSON.stringify({ list: old.list || [], gone: old.gone || {} })) await writeFile(at('cache/phones.json'), next);
-  const open = JSON.stringify({ key: b64(sender.pub), box: b64(box.pub), mail: `${NTFY}/${topic}`, watch: watch(data), on: list.map(x => x.id) }); // 앱이 읽는 공개 정보
+  const open = JSON.stringify({ key: b64(sender.pub), box: b64(box.pub), mail: `${MAIL[0]}/${topic}`, mails: MAIL.map(u => `${u}/${topic}`), watch: watch(data), on: list.map(x => x.id) }); // 앱이 읽는 공개 정보
   if (open !== await readFile(at('public/push.json'), 'utf8').catch(() => '')) await writeFile(at('public/push.json'), open);
   log(`알림 받는 폰 ${phones.length}대, 보낸 알림 ${sent}건`);
 }

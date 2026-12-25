@@ -300,9 +300,9 @@ hot?.snapshot?.(() => ({ view, draft }));
 hot?.ready ? hot.ready(start) : start(hot?.data);
 
 /* ---------- 시세 알림 ----------
-   '알림 받기'를 누르면 이 폰의 알림 주소를 수집기만 열 수 있게 잠가서 맡긴다(push.json의 mail). 수집기가 찾아가 확인 알림을 보내면 등록이 끝난다 */
+   '알림 받기'를 누르면 이 폰의 알림 주소를 수집기만 열 수 있게 잠가서 맡긴다(push.json의 mails). 수집기가 찾아가 확인 알림을 보내면 등록이 끝난다 */
 const bell = $('#bell'), app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-let post = null, sub = null, ring = '', sentAt = 0;
+let post = null, sub = null, ring = '', sentAt = 0, at = ''; // at: 등록이 어디까지 갔는지. 실패하면 화면에 적는다
 const b64 = a => btoa(String.fromCharCode(...new Uint8Array(a))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const raw = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const bytes = t => new TextEncoder().encode(t), join = (...a) => new Uint8Array(a.flatMap(x => [...new Uint8Array(x)]));
@@ -320,21 +320,24 @@ function paint(s) {
     wait: ['거의 다 됐어요', '확인 알림이 오면 등록이 끝난 거예요. 보통 한 시간 안에 오고, 늦으면 몇 시간 걸려요.'],
     on: ['알림이 켜져 있어요', `${w} 시세가 크게 움직이면 알려 드려요.`, '알림 끄기', true],
     no: ['알림이 막혀 있어요', app ? '아이폰 설정의 알림에서 살래말래를 찾아 켜 주세요.' : '이 브라우저의 설정에서 알림을 허용해 주세요.'],
-    fail: ['등록하지 못했어요', '인터넷 연결을 확인하고 다시 해 주세요.', '다시 하기'],
+    fail: ['등록하지 못했어요', `인터넷 연결을 확인하고 다시 해 주세요. (${at}에서 멈춤)`, '다시 하기'],
     old: ['알림을 받으려면 iOS 16.4 이상이 필요해요', '아이폰 설정에서 iOS를 업데이트하면 여기에 버튼이 생겨요.'],
   }[s];
   bell.innerHTML = `<div><b>${esc(t)}</b><p>${esc(p)}</p></div>${b ? `<button${off ? ' class="off"' : ''}>${b}</button>` : ''}`;
   bell.hidden = false;
 }
+const within = (t, p) => Promise.race([p, new Promise((_, no) => setTimeout(no, t, new Error('시간 초과')))]);
 async function enroll() { // 이 폰의 알림 주소를 마련하고, 아직 등록되지 않았으면 맡긴다
-  const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(no, 1e4, new Error('sw')))]), key = raw(post.key);
-  sub = await reg.pushManager.getSubscription();
+  at = '앱 준비'; const reg = await within(1e4, navigator.serviceWorker.ready), key = raw(post.key);
+  at = '알림 주소'; sub = await reg.pushManager.getSubscription();
   if (sub?.options?.applicationServerKey && b64(sub.options.applicationServerKey) !== post.key) { await sub.unsubscribe(); sub = null; } // 보내는 쪽 열쇠가 바뀌었으면 새로 받는다
-  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  sub ||= await within(2e4, reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
   if (post.on.includes(await idOf(sub.endpoint))) return paint('on');
   if (Date.now() - sentAt > 6e5) {
-    const j = sub.toJSON(), body = await seal({ e: j.endpoint, p: j.keys.p256dh, a: j.keys.auth }), go = mode => fetch(post.mail, { method: 'POST', body, mode });
-    const r = await go('cors').catch(() => go('no-cors')); if (r.type !== 'opaque' && !r.ok) throw new Error(r.status);
+    at = '전달'; const j = sub.toJSON(), body = await seal({ e: j.endpoint, p: j.keys.p256dh, a: j.keys.auth });
+    await Promise.any((post.mails || [post.mail]).map(async u => { // 여러 곳에 함께 맡긴다. 한 곳이라도 받은 글을 그대로 돌려줘야 맡긴 것으로 친다
+      const r = await fetch(u, { method: 'POST', body, signal: AbortSignal.timeout(15000) }); if (!r.ok || (await r.json()).message !== body) throw new Error(r.status);
+    }));
     sentAt = Date.now();
   }
   paint('wait');
