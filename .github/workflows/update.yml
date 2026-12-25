@@ -1,12 +1,11 @@
-# 저장소에는 .github/workflows/update.yml로 올라간다. 코드를 올리면 앱을 새로 띄우고, 하루 두 번 시세를 받아 다시 띄운다.
+# 저장소에는 .github/workflows/update.yml로 올라간다. 코드를 올리면 앱을 새로 띄우고, 매시간 시세를 확인해 달라졌을 때만 다시 띄운다.
 name: 살래말래
 
 on:
   push:
     branches: ['**']
   schedule:
-    - cron: '20 21 * * *' # 한국 시간 아침 6시 20분 (GitHub 사정으로 조금 늦을 수 있다)
-    - cron: '20 8 * * *' # 한국 시간 저녁 5시 20분
+    - cron: '17 * * * *' # 매시간 17분. GitHub 예약은 늦거나 빠질 수 있어서 자주 확인한다
   workflow_dispatch:
 
 permissions:
@@ -19,19 +18,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update:
+  collect: # 시세를 받고, 크게 움직였으면 폰으로 알린다
+    if: github.event_name != 'push' # 코드를 올린 때에는 기다리지 않고 앱부터 띄운다
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.save.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: 공공데이터포털에서 시세 받기
+      - name: 시세 받고 알림 보내기
         id: collect
-        if: github.event_name != 'push' # 코드를 올린 때에는 기다리지 않고 앱부터 띄운다
-        continue-on-error: true # 못 받은 날에도 앱은 지난 시세로 계속 열리게 한다
+        continue-on-error: true # 못 받은 때에도 앱은 지난 시세로 계속 열리게 한다
         shell: bash
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
@@ -39,25 +37,40 @@ jobs:
           mkdir -p cache
           node scripts/collect.mjs 2>&1 | tee cache/log.txt | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: 받은 시세 저장
-        if: github.event_name != 'push'
+      - name: 달라진 것이 있으면 저장
+        id: save
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add public/data.json cache
+          git add public cache ':!cache/log.txt'
+          if git diff --cached --quiet && [ "$GITHUB_EVENT_NAME" = schedule ]; then echo '달라진 것이 없어요'; exit 0; fi
+          git add cache/log.txt
           git diff --cached --quiet && exit 0
-          git commit -qm "시세 $(TZ=Asia/Seoul date +%F)"
+          git commit -qm "시세 $(TZ=Asia/Seoul date '+%F %H시')"
           git push || { git pull --rebase && git push; }
+          echo 'changed=1' >> "$GITHUB_OUTPUT"
 
+      - name: 하루 가까이 시세를 하나도 못 받았으면 메일로 알리기
+        if: steps.collect.outcome == 'failure'
+        run: |
+          echo '::error::시세를 받지 못했어요. 이 실행의 요약에 까닭이 나와 있어요.'
+          exit 1
+
+  deploy: # 앱을 띄운다
+    needs: collect
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.collect.outputs.changed == '1') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }} # 방금 저장한 시세까지 함께 띄운다
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: public
       - id: deploy
         uses: actions/deploy-pages@v5
-
-      - name: 시세를 하나도 못 받았으면 메일로 알리기
-        if: steps.collect.outcome == 'failure'
-        run: |
-          echo '::error::시세를 받지 못했어요. 이 실행의 요약에 까닭이 나와 있어요.'
-          exit 1

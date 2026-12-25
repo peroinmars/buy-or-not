@@ -4,13 +4,14 @@
 //  - 양상추, 적채: KAMIS 조사 품목이 아니라서 가락시장 경매 정산 자료로 1kg 평균가를 계산
 //  - 키위: 그린의 소매 조사가 쉬는 철에는 가락시장 경매가를 쓴다
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { alerts } from './alert.mjs';
 
 const BASE = process.env.API_BASE || 'https://apis.data.go.kr/B552845';
 const KEY = (process.env.DATA_GO_KR_KEY || '').trim();
 const DATA = new URL('../public/data.json', import.meta.url), CACHE = new URL('../cache/auction.json', import.meta.url);
 const NOW = process.env.NOW ? Date.parse(process.env.NOW) : Date.now();
 const WAIT = (process.env.RETRY_WAIT || '1500,5000,12000').split(',').map(Number); // 연결이 끊기면 이만큼씩(밀리초) 쉬었다가 다시 부른다
-const MAX_CALLS = Number(process.env.MAX_CALLS || 4000), DEADLINE = Date.now() + Number(process.env.MAX_MINUTES || 24) * 6e4;
+const MAX_CALLS = Number(process.env.MAX_CALLS || 700), DEADLINE = Date.now() + Number(process.env.MAX_MINUTES || 12) * 6e4;
 
 const SURVEY = [
   { id: 'lettuce', item: /^상추/, variety: [/청/], box: true }, // box: 상자째 사는 품목. 달마다의 흐름도 도매가로 모은다
@@ -251,33 +252,23 @@ async function auction(data, cache) {
 /* ---------- 실행 ---------- */
 if (!KEY) { console.error('DATA_GO_KR_KEY가 비어 있어요. GitHub 저장소의 Secrets에 인증키를 넣어 주세요.'); process.exit(1); }
 const data = JSON.parse(await readFile(DATA, 'utf8')), cache = await readFile(CACHE, 'utf8').then(JSON.parse).catch(() => ({}));
-const name = id => data.items.find(x => x.id === id).name, missed = [], failed = [];
+const stamp = kst() + new Date(NOW + 9 * 36e5).toISOString().slice(10, 19) + '+09:00', core = () => JSON.stringify({ ...data, generatedAt: 0, got: 0 }), before = core(), kept = JSON.stringify(cache);
+const name = id => data.items.find(x => x.id === id).name, missed = [], failed = [], got = data.got || {}, lastOk = got.any || data.generatedAt;
+const recent = label => NOW - Date.parse(got[label] || (data.missed?.length ? 0 : data.generatedAt)) < 20 * 36e5; // 매시간 받으므로 한두 번 끊긴 것은 화면에 알리지 않는다
 for (const [label, run, ids] of [['KAMIS 시세', () => survey(data), SURVEY.map(x => x.id)], ['가락시장 경매', () => auction(data, cache), AUCTION.map(x => x.id)]]) {
-  try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.filter(id => label.startsWith('KAMIS') || !data.items.find(x => x.id === id).retail).map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
+  try { missed.push(...await run()); got[label] = got.any = stamp; }
+  catch (e) { failed.push(label); if (!recent(label)) missed.push(...ids.filter(id => label.startsWith('KAMIS') || !data.items.find(x => x.id === id).retail).map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
 }
+const dead = failed.length === 2 && NOW - Date.parse(lastOk) > 20 * 36e5 && cache.mailed !== kst(); // 하루 가까이 하나도 못 받았을 때 하루 한 번만 실행 실패로 남겨 GitHub가 메일로 알리게 한다
+if (dead) cache.mailed = kst();
 await mkdir(new URL('.', CACHE), { recursive: true });
-await writeFile(CACHE, JSON.stringify(cache));
+if (JSON.stringify(cache) !== kept) await writeFile(CACHE, JSON.stringify(cache));
 if (failed.length < 2) {
-  data.mode = 'live'; data.generatedAt = kst() + new Date(NOW + 9 * 36e5).toISOString().slice(10, 19) + '+09:00'; const kiwi = data.items.find(x => x.id === 'kiwi'), ok = s => s?.date && gap(s.date, kst()) <= 14;
+  data.mode = 'live'; const kiwi = data.items.find(x => x.id === 'kiwi'), ok = s => s?.date && gap(s.date, kst()) <= 14;
   data.missed = [...new Set(missed)].filter(n => !(n === kiwi.name && (ok(kiwi.retail) || ok(kiwi.auction)))); // 키위는 소매와 경매 가운데 하나만 받아도 된다
-  await writeFile(DATA, JSON.stringify(data));
+  if (core() !== before || NOW - Date.parse(data.generatedAt) > 6 * 36e5) { data.generatedAt = stamp; data.got = got; await writeFile(DATA, JSON.stringify(data)); } // 달라진 것이 없으면 여섯 시간에 한 번만 새로 쓴다
 }
-/* 임시: 알림 기준을 맞추려고 지난 1년 남짓의 시세를 한 번 받아 둔다. 다음 판에서 지운다 */
-try {
-  const out = { at: kst() }, all = await rows('recent/price', { returnType: 'JSON' }), from = 430;
-  for (const w of SURVEY.slice(0, 2)) for (const [k, re] of [['wholesale', /도매/], ['retail', /소매/]]) {
-    const r = all.find(r => re.test(r.se_nm) && w.item.test(String(r.item_nm).trim()) && w.variety[0].test(String(r.vrty_nm).trim()) && /^상품?$/.test(String(r.grd_nm).trim()));
-    const by = {}, reg = {};
-    for (let i = 0; i * 62 < from; i++) for (const x of await rows('perDay/price', { returnType: 'JSON', 'cond[se_cd::EQ]': r.se_cd, 'cond[ctgry_cd::EQ]': r.ctgry_cd, 'cond[item_cd::EQ]': r.item_cd, 'cond[vrty_cd::EQ]': r.vrty_cd, 'cond[grd_cd::EQ]': r.grd_cd, 'cond[exmn_ymd::GTE]': digits(plus(kst(), -i * 62 - 61)), 'cond[exmn_ymd::LTE]': digits(plus(kst(), -i * 62)) })) {
-      const d = iso(x.exmn_ymd), v = num(x.exmn_dd_prc); if (d && v) { (by[d] ||= []).push(v); const g = String(x.orgnl_reg_dt ?? ''); if (g > (reg[d] || '')) reg[d] = g; } }
-    (out[w.id] ||= {})[k] = Object.entries(by).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([d, v]) => [d, Math.round(mean(v)), v.length, reg[d]]);
-    log(`  1년 자료 ${w.id} ${k}: ${out[w.id][k].length}일`);
-  }
-  const raw = { ...cache.days?.iceberg }, days = Array.from({ length: from }, (_, i) => plus(kst(), -i)).filter(d => !(d in raw) && new Date(d).getUTCDay());
-  await pool(days, 5, async d => { try { raw[d] = await dayPrice(AUCTION[0], cache.codes.iceberg, cache.market, d); } catch (e) { log(`  ${d} ${e.message}`); } });
-  out.iceberg = Object.entries(settle(AUCTION[0], raw)).sort((a, b) => a[0] < b[0] ? -1 : 1); log(`  1년 자료 양상추 경매: ${out.iceberg.length}일`);
-  await writeFile(new URL('study.json', CACHE), JSON.stringify(out));
-} catch (e) { log(`  1년 자료를 받지 못했어요. ${e.message}`); }
 log(`API 호출 ${calls}번. ${failed.length ? failed.join(', ') + ' 실패' : '모두 받았어요'}`);
 if (failed.length === 1 && process.env.GITHUB_ACTIONS) log(`::warning::${failed[0]}를 받지 못해 지난 값을 그대로 뒀어요`);
-process.exit(failed.length === 2 ? 1 : 0); // 둘 다 실패했을 때만 실행 실패로 남겨 GitHub가 메일로 알리게 한다
+try { await alerts({ data, key: KEY, now: NOW, log, root: new URL('../', import.meta.url) }); } catch (e) { log(`알림을 처리하지 못했어요. ${e.stack}`); } // 알림이 막혀도 시세는 남긴다
+process.exit(dead ? 1 : 0);

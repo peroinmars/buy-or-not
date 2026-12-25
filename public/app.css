@@ -55,6 +55,12 @@ h1,h2,h3,b,button{font-weight:800}
 #juice .layer{border-radius:3px 3px 27px 27px;padding-inline:17px;box-shadow:inset 0 6px 0 #9cc25a;
   background:var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='100' fill='%23375a0c'%3E%3Cellipse cx='92' cy='22' rx='2.4' ry='4' transform='rotate(40 92 22)'/%3E%3Cellipse cx='146' cy='34' rx='2.4' ry='4' transform='rotate(-24 146 34)'/%3E%3Cellipse cx='14' cy='92' rx='2.4' ry='4' transform='rotate(12 14 92)'/%3E%3Cellipse cx='118' cy='93' rx='2.4' ry='4' transform='rotate(80 118 93)'/%3E%3Cellipse cx='262' cy='92' rx='2.4' ry='4' transform='rotate(-50 262 92)'/%3E%3C/svg%3E") center/300px 100px no-repeat}
 #juice .layer::after{display:none}
+#bell{margin:24px 10px 0;background:var(--pane);border-radius:22px;padding:16px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 14px}
+#bell[hidden]{display:none}
+#bell div{flex:1 1 200px}#bell b{display:block;font-size:17px;line-height:1.35}#bell p{margin-top:3px;color:var(--soft);font-size:14px;line-height:1.45}
+#bell button{flex:none;min-height:48px;padding:0 20px;border:0;border-radius:14px;background:var(--ink);color:var(--bg);cursor:pointer}
+#bell button.off{min-height:44px;padding:0 10px;margin-right:-8px;background:transparent;color:var(--soft);font-weight:400;text-decoration:underline;text-underline-offset:3px}
+#bell button:disabled{opacity:.55}
 footer{margin:20px 14px 0;color:var(--soft);font-size:14px;display:grid;gap:8px}
 
 #detail{outline:0;background:var(--bg)}

@@ -298,7 +298,68 @@ const hot = window.claude?.hot;
 hot?.snapshot?.(() => ({ view, draft }));
 hot?.ready ? hot.ready(start) : start(hot?.data);
 
+/* ---------- 시세 알림 ----------
+   '알림 받기'를 누르면 이 폰의 알림 주소를 수집기만 열 수 있게 잠가서 맡긴다(push.json의 mail). 수집기가 찾아가 확인 알림을 보내면 등록이 끝난다 */
+const bell = $('#bell'), app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+let post = null, sub = null, ring = '', sentAt = 0;
+const b64 = a => btoa(String.fromCharCode(...new Uint8Array(a))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const raw = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const bytes = t => new TextEncoder().encode(t), join = (...a) => new Uint8Array(a.flatMap(x => [...new Uint8Array(x)]));
+const idOf = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes(t)))].slice(0, 8).map(x => x.toString(16).padStart(2, '0')).join('');
+async function seal(o) { // scripts/alert.mjs의 unseal과 짝
+  const C = crypto.subtle, P = { name: 'ECDH', namedCurve: 'P-256' }, box = raw(post.box), me = await C.generateKey(P, true, ['deriveBits']), eph = await C.exportKey('raw', me.publicKey);
+  const both = await C.deriveBits({ name: 'ECDH', public: await C.importKey('raw', box, P, false, []) }, me.privateKey, 256), iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await C.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: join(eph, box), info: bytes('sallaemallae phone') }, await C.importKey('raw', both, 'HKDF', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  return b64(join(eph, iv, await C.encrypt({ name: 'AES-GCM', iv }, k, bytes(JSON.stringify(o)))));
+}
+function paint(s) {
+  ring = s; const w = post ? names(post.watch) : '';
+  const [t, p, b, off] = {
+    ask: ['시세가 크게 움직이면 알려 드릴까요?', `${josa(w, '을', '를')} 지켜보다가 급하게 오르내리거나 연달아 움직이면 알려 드려요.`, '알림 받기'],
+    wait: ['거의 다 됐어요', '확인 알림이 오면 등록이 끝난 거예요. 보통 한 시간 안에 오고, 늦으면 몇 시간 걸려요.'],
+    on: ['알림이 켜져 있어요', `${w} 시세가 크게 움직이면 알려 드려요.`, '알림 끄기', true],
+    no: ['알림이 막혀 있어요', app ? '아이폰 설정의 알림에서 살래말래를 찾아 켜 주세요.' : '이 브라우저의 설정에서 알림을 허용해 주세요.'],
+    fail: ['등록하지 못했어요', '인터넷 연결을 확인하고 다시 해 주세요.', '다시 하기'],
+    old: ['알림을 받으려면 iOS 16.4 이상이 필요해요', '아이폰 설정에서 iOS를 업데이트하면 여기에 버튼이 생겨요.'],
+  }[s];
+  bell.innerHTML = `<div><b>${esc(t)}</b><p>${esc(p)}</p></div>${b ? `<button${off ? ' class="off"' : ''}>${b}</button>` : ''}`;
+  bell.hidden = false;
+}
+async function enroll() { // 이 폰의 알림 주소를 마련하고, 아직 등록되지 않았으면 맡긴다
+  const reg = await navigator.serviceWorker.ready, key = raw(post.key);
+  sub = await reg.pushManager.getSubscription();
+  if (sub?.options?.applicationServerKey && b64(sub.options.applicationServerKey) !== post.key) { await sub.unsubscribe(); sub = null; } // 보내는 쪽 열쇠가 바뀌었으면 새로 받는다
+  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  if (post.on.includes(await idOf(sub.endpoint))) return paint('on');
+  if (Date.now() - sentAt > 6e5) {
+    const j = sub.toJSON(), body = await seal({ e: j.endpoint, p: j.keys.p256dh, a: j.keys.auth }), go = mode => fetch(post.mail, { method: 'POST', body, mode });
+    const r = await go('cors').catch(() => go('no-cors')); if (r.type !== 'opaque' && !r.ok) throw new Error(r.status);
+    sentAt = Date.now();
+  }
+  paint('wait');
+}
+async function checkBell() { // 앱을 열 때마다 등록이 살아 있는지 보고, 빠졌으면 알아서 다시 맡긴다
+  try { const r = await fetch('push.json', { cache: 'no-store' }); if (!r.ok) return; post = await r.json(); } catch { return; }
+  if (!('PushManager' in window && 'Notification' in window && navigator.serviceWorker)) { if (app) paint('old'); return; } // 사파리 탭에서는 홈 화면에 추가하라는 안내가 대신 나온다
+  if (Notification.permission === 'denied') return paint('no');
+  if (Notification.permission !== 'granted' || !store.get('vp.bell', false)) return paint('ask');
+  await enroll().catch(() => paint('fail'));
+}
+bell.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  b.disabled = true;
+  try {
+    if (ring === 'on') { store.set('vp.bell', false); await sub?.unsubscribe(); sub = null; return paint('ask'); }
+    const p = await Notification.requestPermission(); if (p !== 'granted') return paint(p === 'denied' ? 'no' : 'ask');
+    store.set('vp.bell', true); sentAt = 0; await enroll();
+  } catch { paint('fail'); }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && post && ring !== 'on') checkBell(); });
+setInterval(() => { if (!document.hidden && ring === 'wait') checkBell(); }, 6e4); // 등록을 기다리는 동안에는 일 분마다 확인한다
+navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.open) location.hash = e.data.open; });
+
 const site = location.hostname.endsWith('.github.io');
-if (site && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches) $('#install').hidden = false;
+if (site && !app) $('#install').hidden = false;
 if (site || location.hostname === 'localhost') try { navigator.serviceWorker?.register('sw.js').catch(() => {}); } catch { /* 저장 없이도 열린다 */ }
+checkBell();
 }
