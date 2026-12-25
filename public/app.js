@@ -120,8 +120,9 @@ function renderHome() {
   $('#layers').innerHTML = its.filter(it => it.id !== 'kiwi').map(layer).join('');
   $('#juice').innerHTML = its.filter(it => it.id === 'kiwi').map(layer).join('');
   $('#juice').hidden = !its.some(it => it.id === 'kiwi');
-  const g = new Date(data.generatedAt), old = last ? Math.floor((Date.now() - ms(last)) / 864e5) : 0;
+  const g = new Date(data.generatedAt), idle = (Date.now() - g) / 36e5, old = last ? Math.floor((Date.now() - ms(last)) / 864e5) : 0;
   $('#status').textContent = data.mode === 'seed' ? '설치 전에 미리 넣어 둔 시세예요. 설치하면 매일 새 시세로 바뀌어요.'
+    : idle >= 24 ? `자동 수집이 ${idle < 48 ? '하루' : `${Math.floor(idle / 24)}일`} 넘게 멈춰 있어요. 다시 돌 때까지는 알림도 오지 않아요.`
     : old > 5 ? `시세가 ${old}일째 그대로예요. 자동 수집이 멈췄는지 확인해 주세요.`
     : `마지막 수집 ${g.getMonth() + 1}월 ${g.getDate()}일 ${g.getHours()}시 ${String(g.getMinutes()).padStart(2, '0')}분.${data.missed?.length ? ` ${josa(names(data.missed), '은', '는')} 새로 받지 못해 지난 값이에요.` : ''}`;
 }
