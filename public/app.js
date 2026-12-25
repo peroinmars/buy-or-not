@@ -326,7 +326,7 @@ function paint(s) {
   bell.hidden = false;
 }
 async function enroll() { // 이 폰의 알림 주소를 마련하고, 아직 등록되지 않았으면 맡긴다
-  const reg = await navigator.serviceWorker.ready, key = raw(post.key);
+  const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(no, 1e4, new Error('sw')))]), key = raw(post.key);
   sub = await reg.pushManager.getSubscription();
   if (sub?.options?.applicationServerKey && b64(sub.options.applicationServerKey) !== post.key) { await sub.unsubscribe(); sub = null; } // 보내는 쪽 열쇠가 바뀌었으면 새로 받는다
   sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });

@@ -16,6 +16,7 @@ export const RULES = {
 const NTFY = process.env.NTFY || 'https://ntfy.sh', REPO = process.env.GITHUB_REPOSITORY || 'peroinmars/buy-or-not';
 const SITE = process.env.SITE || `https://${REPO.split('/')[0]}.github.io/${REPO.split('/')[1]}/`;
 const PUSH = /^https:\/\/([a-z0-9-]+\.)*(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)\//; // 알려진 알림 서버로만 보낸다
+const ended = r => r.status === 404 || r.status === 410 || /BadDeviceToken|Unregistered/i.test(r.why); // 알림을 껐거나 앱을 지운 폰, 없는 폰
 const MAX = 10, days = (a, b) => (Date.parse(a) - Date.parse(b)) / 864e5, mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 const b64 = b => Buffer.from(b).toString('base64url'), hash = t => createHash('sha256').update(t).digest('hex').slice(0, 16);
 const hk = (ikm, salt, info, n) => Buffer.from(hkdfSync('sha256', ikm, salt, info, n));
@@ -105,7 +106,7 @@ export async function alerts({ data, key, now, log, root }) {
     if (phones.length >= MAX) { log('  등록한 폰이 너무 많아 더 받지 않았어요'); break; }
     const r = await send(x, ['알림이 켜졌어요', `${watch(data).join(', ')} 시세가 크게 움직이면 알려 드릴게요.`], '', sender); // 확인 알림이 들어간 폰만 등록한다
     if (r.status >= 200 && r.status < 300) { phones.push(x); log(`  폰 ${x.id.slice(0, 6)}: 확인 알림을 보내고 등록했어요 (${r.status})`); }
-    else { if (r.status === 404 || r.status === 410) gone[x.id] = today; log(`  폰 ${x.id.slice(0, 6)}: 확인 알림이 들어가지 않아 등록하지 못했어요 (${r.status} ${r.why})`); }
+    else { if (ended(r)) gone[x.id] = today; log(`  폰 ${x.id.slice(0, 6)}: 확인 알림이 들어가지 않아 등록하지 못했어요 (${r.status} ${r.why})`); }
   }
 
   const done = await read('cache/alerts.json', {}), was = JSON.stringify(done), night = hour < 7 || hour >= 22; done.last ||= {}; done.log ||= [];
@@ -115,7 +116,7 @@ export async function alerts({ data, key, now, log, root }) {
     const w = words(it.name, r, h, r.unit || s.unit);
     if (night) { log(`  밤이라 아침 7시가 지나면 보내요: ${w[0]}`); continue; }
     let ok = 0;
-    for (const x of [...phones]) { const q = await send(x, w, id, sender); if (q.status >= 200 && q.status < 300) ok++; else if (q.status === 404 || q.status === 410) drop(x, q); else log(`  폰 ${x.id.slice(0, 6)}: 보내지 못했어요 (${q.status} ${q.why})`); }
+    for (const x of [...phones]) { const q = await send(x, w, id, sender); if (q.status >= 200 && q.status < 300) ok++; else if (ended(q)) drop(x, q); else log(`  폰 ${x.id.slice(0, 6)}: 보내지 못했어요 (${q.status} ${q.why})`); }
     if (phones.length && !ok) continue; // 하나도 못 보냈으면 다음 실행에서 다시 보낸다
     done.last[id] = h.date; done.log = [{ at: `${today} ${String(hour).padStart(2, '0')}시`, id, title: w[0], body: w[1], phones: ok }, ...done.log].slice(0, 40); sent += ok; log(`  알림: ${w[0]}. ${w[1]} (폰 ${ok}대)`);
   }
