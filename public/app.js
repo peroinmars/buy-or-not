@@ -22,20 +22,24 @@ const PACK = {
   tomato: [['1kg', 1], ['5kg', 5], ['10kg', 10]],
   cabbage: [['1kg', 1], ['8kg', 8], ['15kg', 15]],
   kiwi: [['10개', 10], ['30개', 30], ['100개', 100]],
+  kiwiKg: [['10개, 약 1kg', 1], ['5kg', 5], ['10kg', 10]],
 };
 
 let data = null, cur = null, lastFetch = 0, gone = null, homeY = 0;
 let view = {}, draft = {}, log = store.get('vp.log.v1', {});
 const home = $('#home'), detail = $('#detail'), wide = matchMedia('(min-width:900px)');
-const main = it => it.retail || it.auction;
-const shown = it => view[it.id] === 'wholesale' && it.wholesale ? it.wholesale : main(it);
+const main = it => it.auction && (!it.retail || late(it.retail)) ? it.auction : it.retail || it.auction; // 소매 조사가 쉬는 철에는 경매가를 쓴다
+const both = it => main(it) === it.retail && it.wholesale; // 소매가와 도매가를 바꿔 볼 수 있는지
+const shown = it => view[it.id] === 'wholesale' && both(it) ? it.wholesale : main(it);
+const logUnit = (it, x) => x.u || (it.id === 'kiwi' ? '10개' : main(it).unit); // 산 가격을 적을 때의 단위
+const unitName = u => /개$/.test(u) ? '개' : 'kg';
 const kindName = (it, s) => s === it.auction ? '경매가' : s === it.wholesale ? '도매가' : '소매가';
 
 /* 작년 값이 없으면 나누지 않고 0으로 둔다. 0이면 별도 배수도 보여 주지 않는다 */
 const ratio = s => s?.price > 0 && s.y1 > 0 ? s.price / s.y1 : 0;
-const newest = () => data.items.map(it => main(it)?.date).filter(Boolean).sort().at(-1);
+const newest = () => data.items.flatMap(it => [it.retail?.date, it.auction?.date]).filter(Boolean).sort().at(-1);
 const late = s => !!s.date && ms(newest()) - ms(s.date) > 7 * 864e5; // 다른 품목보다 일주일 넘게 묵은 값
-const sort = it => (it.variety || '').replace(/\(.*?\)|뉴질랜드/g, '').trim(); // 키위 품종: 국산, 그린, 골드
+const sort = (it, s = main(it)) => it.variety ? (s.variety || it.variety).replace(/\(.*?\)|뉴질랜드/g, '').trim() : ''; // 키위 품종: 국산, 그린, 골드
 /* 작년 대비를 말로 */
 function versus(r) {
   if (!(r > 0)) return { k: '', chip: '작년 자료 없음', say: '작년 자료가 아직 없어요' };
@@ -47,13 +51,16 @@ function versus(r) {
 /* 별점은 작년 이맘때와 비교한 값으로만 매기고, 오르내리는 흐름은 섞지 않고 옆에 따로 보여 준다 */
 const rate = r => !(r > 0) ? 0 : r <= .75 ? 5 : r <= .9 ? 4 : r < 1.1 ? 3 : r < 1.3 ? 2 : 1;
 const stars = (r, n = 18) => rate(r) ? `<svg class="stars" width="${n * 5}" height="${n}" viewBox="0 0 100 20" role="img" aria-label="별 5개 중 ${rate(r)}개">${[0, 1, 2, 3, 4].map(i => `<path transform="translate(${i * 20} 0)" d="M10 2l2.4 5 5.5.8-4 3.9 1 5.5-4.9-2.6-4.9 2.6 1-5.5-4-3.9 5.5-.8z"${i < rate(r) ? '' : ' opacity=".26"'}/>`).join('')}</svg>` : '<span></span>';
+const season = it => main(it).season || it.season;
 /* 요즘 흐름: 최근 조사한 닷새 평균을 그 앞 닷새와 견준다. 모은 날이 모자라면 일주일 전 값과 견준다 */
 function move(s) {
   if (!s || s.span === 'year') return null;
+  if (s.avg && s.series?.length > s.avg) return kind(s.price / s.series.at(-1 - s.avg)[1] - 1); // 이미 여러 날을 평균한 값은 겹치지 않는 날끼리 견준다
   const P = (s.series || []).filter(p => ms(s.series.at(-1)[0]) - ms(p[0]) < 21 * 864e5), avg = a => a.reduce((t, p) => t + p[1], 0) / a.length;
   const g = P.length >= 8 ? avg(P.slice(-5)) / avg(P.slice(-10, -5)) - 1 : s.w1 ? s.price / s.w1 - 1 : null;
-  return g === null ? null : { g, k: g >= .05 ? 'up' : g <= -.05 ? 'down' : '' };
+  return g === null ? null : kind(g);
 }
+const kind = g => ({ g, k: g >= .05 ? 'up' : g <= -.05 ? 'down' : '' });
 const lead = it => [it.auction, it.wholesale, it.retail].find(s => s && !late(s) && move(s)); // 마트 값보다 먼저 움직이는 경매가와 도매가부터 본다
 const moving = m => `<b>${{ up: '오르는 중', down: '내리는 중' }[m.k] || '큰 변화 없음'}</b>${m.k ? tri(m.k === 'up') : ''}`;
 function trend(s) {
@@ -98,30 +105,30 @@ function renderDetail() {
   const rows = (year ? [['올해 평균', s.price], ['작년 평균', s.y1]] : [[old ? day(s.date) : '지금', s.price], ['일주일 전', s.w1], ['한 달 전', s.m1], ['작년 이맘때', s.y1]]).filter(x => x[1]);
   const max = Math.max(...rows.map(x => x[1])), L = lead(it), m = move(L);
   const d = draft[it.id] ||= { won: '', qty: '' }, ea = main(it).kind === 'ea';
-  const idx = it.season?.idx, ok = idx ? idx.map((x, i) => [x, i + 1]).filter(x => x[0]) : [];
+  const idx = season(it)?.idx, ok = idx ? idx.map((x, i) => [x, i + 1]).filter(x => x[0]) : [];
   const mx = ok.length && ok.reduce((a, b) => b[0] > a[0] ? b : a), mn = ok.length && ok.reduce((a, b) => b[0] < a[0] ? b : a);
   detail.className = 'i-' + it.id;
   detail.innerHTML = `
-  <div class="head"><h2>${esc(it.name)}${it.variety ? ` <span style="font-weight:400;font-size:16px">${esc(it.variety)}</span>` : ''}</h2><button class="x" id="close" aria-label="닫기">${cross(20)}</button>
+  <div class="head"><h2>${esc(it.name)}${it.variety ? ` <span style="font-weight:400;font-size:16px">${esc(sort(it, s))}</span>` : ''}</h2><button class="x" id="close" aria-label="닫기">${cross(20)}</button>
     <p class="big">${won(s.price)}<small>${esc(s.unit)} ${kn}</small></p><p class="rate">${stars(ratio(s), 24)}${m ? `<span>${kindName(it, L)} ${moving(m)}</span>` : ''}</p><p class="say">${(year || old ? [trend(s), v.say] : [v.say, trend(s)]).filter(Boolean).join('. ')}</p></div>
   <div class="body">
     <section><h3>${year ? '올해와 작년' : '지금과 그때'}</h3>
-      ${it.retail && it.wholesale ? `<div class="seg" style="margin-top:12px"><button data-v="retail" aria-pressed="${s === it.retail}">소매가</button><button data-v="wholesale" aria-pressed="${s === it.wholesale}">도매가</button></div>` : ''}
+      ${both(it) ? `<div class="seg" style="margin-top:12px"><button data-v="retail" aria-pressed="${s === it.retail}">소매가</button><button data-v="wholesale" aria-pressed="${s === it.wholesale}">도매가</button></div>` : ''}
       <dl class="cmp">${rows.map(([n, x], i) => `<dt class="${i ? '' : 'now'}">${n}</dt><dd><i style="width:${(x / max * 66).toFixed(1)}%"></i><b>${won(x)}</b></dd>`).join('')}</dl>
       ${hints(it)}</section>
     <section class="calc"><h3>마트 가격 비교</h3>
-      <div class="chips">${PACK[it.id].map(([n, q]) => `<button data-q="${q}" aria-pressed="${+d.qty === q}">${n}</button>`).join('')}</div>
+      <div class="chips">${PACK[it.id === 'kiwi' && !ea ? 'kiwiKg' : it.id].map(([n, q]) => `<button data-q="${q}" aria-pressed="${+d.qty === q}">${n}</button>`).join('')}</div>
       <div class="fields"><label>마트 가격<span><input id="f-won" inputmode="numeric" autocomplete="off" value="${esc(d.won)}"><em>원</em></span></label>
         <label>양<span><input id="f-qty" inputmode="decimal" autocomplete="off" value="${esc(d.qty)}"><em>${ea ? '개' : 'kg'}</em></span></label></div>
       <div class="res" id="res" aria-live="polite" aria-atomic="true"></div>
       <button class="save" id="save">이 가격 기록하기</button><div id="logs"></div></section>
     ${s.series?.length > 2 ? `<section><div class="row"><h3>최근 ${kn} 흐름</h3><output id="o-line"></output></div><svg class="plot" id="line" role="img" aria-label="${esc(it.name)} 최근 ${kn}. ${day(s.series[0][0])} ${won(s.series[0][1])}에서 ${day(s.series.at(-1)[0])} ${won(s.series.at(-1)[1])}"></svg></section>` : ''}
-    ${ok.length ? `<section><h3>${mx[0] / mn[0] < 1.2 ? `${ok.length < 12 ? '조사한 달끼리는' : '달마다'} 큰 차이가 없어요` : `${mx[1]}월이 가장 비싸고 ${mn[1]}월이 가장 싼 편이에요`}</h3>
-      <div class="mon" id="mon">${idx.map((x, i) => `<button data-m="${i}" class="${i === new Date().getMonth() ? 'cur' : ''}${x ? '' : ' none'}" aria-label="${i + 1}월 ${x ? `평소의 ${(x / 100).toFixed(1)}배` : '조사 없음'}"><i style="height:${x ? (x / mx[0] * 100).toFixed(1) : 0}%"></i>${i + 1}</button>`).join('')}</div>
+    ${ok.length ? `<section><h3>${mx[0] / mn[0] < 1.2 ? `${ok.length < 12 ? '자료가 있는 달끼리는' : '달마다'} 큰 차이가 없어요` : `${mx[1]}월이 가장 비싸고 ${mn[1]}월이 가장 싼 편이에요`}</h3>
+      <div class="mon" id="mon">${idx.map((x, i) => `<button data-m="${i}" class="${i === new Date().getMonth() ? 'cur' : ''}${x ? '' : ' none'}" aria-label="${i + 1}월 ${x ? `평소의 ${(x / 100).toFixed(1)}배` : '자료 없음'}"><i style="height:${x ? (x / mx[0] * 100).toFixed(1) : 0}%"></i>${i + 1}</button>`).join('')}</div>
       <div class="row" style="margin-top:8px"><output id="o-mon"></output></div></section>` : ''}
-    <section class="src"><p>${it.auction ? '정부 소매 조사에 없는 품목이라 도매시장 경매가를 보여 줘요. 마트 값은 보통 이보다 비싸요.' : '소매가는 전국 전통시장과 대형마트를 조사한 평균이에요. 식자재 마트 값과는 차이가 날 수 있어요.'}${it.note ? ' ' + esc(it.note) : ''}</p>
+    <section class="src"><p>${main(it) === it.auction ? `${it.variety ? '지금은 그린 키위의 정부 소매 조사가 쉬는 때라' : '정부 소매 조사에 없는 품목이라'} 도매시장 경매가를 보여 줘요. 마트 값은 보통 이보다 비싸요.` : '소매가는 전국 전통시장과 대형마트를 조사한 평균이에요. 식자재 마트 값과는 차이가 날 수 있어요.'}${main(it).note || it.note ? ' ' + esc(main(it).note || it.note) : ''}</p>
       <p>별은 작년 이맘때와 비교해 매겨요. 비슷하면 셋, 10% 넘게 싸면 넷, 25% 넘게 싸면 다섯이에요. 10% 넘게 비싸면 둘, 30% 넘게 비싸면 하나예요. 흐름은 최근 닷새 평균을 그 앞 닷새와 비교해요.</p>
-      <p>자료: ${it.sources.map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join(', ')}</p></section>
+      <p>자료: ${(main(it).sources || it.sources).map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join(', ')}</p></section>
   </div>`;
   calc(); logs();
   if ($('#line')) line(s);
@@ -129,7 +136,7 @@ function renderDetail() {
 }
 
 function hints(it) {
-  const out = [], R = it.retail, W = it.wholesale;
+  const out = [], R = both(it) && it.retail, W = it.wholesale;
   if (R?.m1 && W?.m1) {
     const a = W.price / W.m1, b = R.price / R.m1;
     if (a >= 1.2 && a / b >= 1.25) out.push(`도매가는 한 달 새 ${a.toFixed(1)}배, 소매가는 ${b.toFixed(1)}배가 됐어요. 마트 값이 더 오를 수 있어요.`);
@@ -159,19 +166,19 @@ function calc() {
   const r = c.per / s.price, a = [];
   a.push(`${esc(s.unit)}에 ${won(c.per)}꼴이에요.`);
   let b;
-  if (s === it.auction) { b = `경매가의 ${r.toFixed(1)}배예요`; }
+  if (s === it.auction) { b = `${sort(it)} 경매가의 ${r.toFixed(1)}배예요`.trim(); }
   else {
     const n = `${sort(it)} 소매 평균`.trim();
     b = pct(r - 1) < 3 ? `${n}과 비슷해요` : `${n}보다 ${pct(r - 1)}% ${r < 1 ? '싸요' : '비싸요'}`;
     if (it.wholesale && s.kind === 'g') { const w = c.per / s.base / (it.wholesale.price / it.wholesale.base) - 1; a.push(pct(w) < 3 ? '도매가와 비슷해요.' : `도매가보다는 ${pct(w)}% ${w < 0 ? '싸요' : '비싸요'}.`); }
   }
-  const p = (log[it.id] || [])[0];
+  const p = (log[it.id] || []).find(x => logUnit(it, x) === s.unit);
   if (p) { const g = c.per / p.per - 1; a.push(pct(g) < 1 ? `지난번(${day(p.d)})과 같아요.` : `지난번(${day(p.d)})보다 ${pct(g)}% ${g < 0 ? '싸요' : '비싸요'}.`); }
   box.innerHTML = `<b>${b}</b><p>${a.join(' ')}</p>`;
 }
 function logs() {
-  const it = data.items.find(x => x.id === cur), L = log[it.id] || [], ea = main(it).kind === 'ea';
-  $('#logs').innerHTML = (L.length ? `<ul class="log">${L.slice(0, 8).map((x, i) => `<li><span>${day(x.d)}</span><div><b>${won(x.w)}</b> ${esc(x.q)}${ea ? '개' : 'kg'}<br><span>${esc(main(it).unit)}에 ${won(x.per)}</span></div><button data-del="${i}" aria-label="${day(x.d)} 기록 지우기">${cross(14)}</button></li>`).join('')}</ul>` : '')
+  const it = data.items.find(x => x.id === cur), L = log[it.id] || [], unit = x => logUnit(it, x);
+  $('#logs').innerHTML = (L.length ? `<ul class="log">${L.slice(0, 8).map((x, i) => `<li><span>${day(x.d)}</span><div><b>${won(x.w)}</b> ${esc(x.q)}${unitName(unit(x))}<br><span>${esc(unit(x))}에 ${won(x.per)}</span></div><button data-del="${i}" aria-label="${day(x.d)} 기록 지우기">${cross(14)}</button></li>`).join('')}</ul>` : '')
     + (gone?.id === it.id ? '<div class="chips" style="margin-top:10px"><button id="undo">지운 기록 되돌리기</button></div>' : '');
 }
 
@@ -195,8 +202,8 @@ function line(s) {
   draw(); line.ro?.disconnect(); line.ro = new ResizeObserver(draw); line.ro.observe(svg);
 }
 function month(i) {
-  const it = data.items.find(x => x.id === cur), x = it.season.idx[i], w = x && (x >= 95 && x <= 105 ? '평소 수준이에요' : `평소보다 ${pct(x / 100 - 1)}% ${x > 100 ? '비싼 달이에요' : '싼 달이에요'}`);
-  $('#o-mon').textContent = `${i + 1}월은 ${x ? w : '조사가 없는 달이에요'}. (${it.season.label})`;
+  const it = data.items.find(x => x.id === cur), x = season(it).idx[i], w = x && (x >= 95 && x <= 105 ? '평소 수준이에요' : `평소보다 ${pct(x / 100 - 1)}% ${x > 100 ? '비싼 달이에요' : '싼 달이에요'}`);
+  $('#o-mon').textContent = `${i + 1}월은 ${x ? w : '자료가 없는 달이에요'}. (${season(it).label})`;
   detail.querySelectorAll('#mon button').forEach((b, k) => b.setAttribute('aria-pressed', k === i));
 }
 
@@ -225,7 +232,7 @@ detail.addEventListener('click', e => {
   else if (b.dataset.m) month(+b.dataset.m);
   else if (b.id === 'save') {
     const c = read(it); if (!c) return;
-    (log[cur] ||= []).unshift({ d: today(), w: c.w, q: c.q, per: Math.round(c.per) });
+    (log[cur] ||= []).unshift({ d: today(), w: c.w, q: c.q, per: Math.round(c.per), u: main(it).unit });
     const ok = store.set('vp.log.v1', log); draft[cur] = { won: '', qty: '' }; gone = null;
     $('#f-won').value = $('#f-qty').value = ''; press(); logs(); calc();
     $('#res').innerHTML = `<b>${ok ? '기록했어요' : '이번에만 보여요'}</b><p>${ok ? '다음에 가격을 넣으면 이번 값과도 비교해 드려요. 기록은 이 기기에만 남아요.' : '이 브라우저가 저장을 막아 두어서, 닫으면 기록이 사라져요.'}</p>`;

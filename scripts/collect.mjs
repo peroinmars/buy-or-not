@@ -2,6 +2,7 @@
 // Node 20 이상이면 되고 따로 설치할 것은 없다.  실행: DATA_GO_KR_KEY=... node scripts/collect.mjs
 //  - 청상추, 토마토, 키위: 한국농수산식품유통공사(aT) KAMIS 소매가와 도매가
 //  - 양상추, 적채: KAMIS 조사 품목이 아니라서 가락시장 경매 정산 자료로 1kg 평균가를 계산
+//  - 키위: 그린의 소매 조사가 쉬는 철에는 가락시장 경매가를 쓴다
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 
 const BASE = process.env.API_BASE || 'https://apis.data.go.kr/B552845';
@@ -13,11 +14,13 @@ const MAX_CALLS = Number(process.env.MAX_CALLS || 700), DEADLINE = Date.now() + 
 const SURVEY = [
   { id: 'lettuce', item: /^상추/, variety: [/청/] },
   { id: 'tomato', item: /^토마토/, variety: [/^토마토$|일반|완숙/, /./] },
-  { id: 'kiwi', item: /^(참다래|키위)/, variety: [/국산/, /그린/, /./], show: true, days: 45 }, // 주스에 쓰는 그린을 먼저 찾는다. 철마다 국산과 수입이 번갈아 조사되어 45일 안의 값까지 쓴다
+  { id: 'kiwi', item: /^(참다래|키위)/, variety: [/국산|그린/, /./], show: true, days: 45 }, // 주스에 쓰는 그린을 먼저 찾는다. 철마다 국산과 수입이 번갈아 조사되어 45일 안의 값까지 쓴다
 ];
 const AUCTION = [ // range: 1kg에 있을 법한 값(원). 총물량이 kg인지 상자 수인지 가려낼 때 쓴다
   { id: 'iceberg', names: ['양상추', '양상치', '결구상추'], like: /상추|상치/, range: [600, 13000] },
   { id: 'cabbage', names: ['적채', '적양배추', '붉은양배추', '빨간양배추'], like: /양배추|적채/, range: [250, 9000] },
+  { id: 'kiwi', names: ['참다래', '키위'], like: /참다래|키위/, range: [500, 20000], variety: '그린', pool: 5, // 하루 거래가 적어 최근 5거래일을 거래량으로 가중해 평균한다
+    pick: r => /^그린$|헤이워드|일반/.test(String(r.gds_sclsf_nm).trim()) && String(r.trd_se).trim() === '경매', note: '가락시장에서 경매된 그린과 일반 참다래의 1kg 평균가예요. 하루 거래가 적어서 최근 5거래일을 평균해요.' },
 ];
 const SOURCE = {
   survey: [{ name: '한국농수산식품유통공사 KAMIS', url: 'https://www.kamis.or.kr/' }, { name: '공공데이터포털', url: 'https://www.data.go.kr/data/15156063/openapi.do' }],
@@ -119,16 +122,17 @@ async function survey(data) {
     const kind = r => String(r.vrty_nm).trim();
     const pick = (re, variety) => { // 소매 또는 도매에서 품종 순서대로, 상품 등급 먼저, 최근 날짜 먼저
       const c = mine.filter(r => re.test(r.se_nm)), top = c.map(r => iso(r.exmn_ymd)).sort().at(-1);
-      for (const v of variety) { const f = c.filter(r => v.test(kind(r)) && (w.days ? gap(iso(r.exmn_ymd), kst()) <= w.days : gap(iso(r.exmn_ymd), top) <= 10)); if (f.length) return f.find(r => /^상품?$/.test(String(r.grd_nm).trim())) || f[0]; }
+      for (const v of variety) { const f = c.filter(r => v.test(kind(r)) && (w.days ? gap(iso(r.exmn_ymd), kst()) <= w.days : gap(iso(r.exmn_ymd), top) <= 10)); if (f.length) { const day = f.map(r => iso(r.exmn_ymd)).sort().at(-1), g = w.days ? f.filter(r => iso(r.exmn_ymd) === day) : f; return g.find(r => /^상품?$/.test(String(r.grd_nm).trim())) || g[0]; } }
       return null;
     };
     if (w.show) log(`  ${it.name} 조사 목록: ${all.filter(r => w.item.test(String(r.item_nm).trim())).map(r => `${r.se_nm} ${kind(r)} ${r.grd_nm} ${iso(r.exmn_ymd)} ${num(r.exmn_dd_prc) ?? '값 없음'}`).join(', ')}`);
     const R = pick(/소매/, w.variety), W = pick(/도매/, w.show && R ? [{ test: k => k === kind(R) }] : w.variety), retail = R && toPrice(R, it.retail), whole = W && toPrice(W, it.wholesale);
+    if (w.show && it.auction && gap(it.auction.date, kst()) <= 14 && !(R && /국산|그린/.test(kind(R)))) { delete it.retail; delete it.wholesale; log(`  ${it.name}: 그린 소매 자료가 없어 경매가를 써요`); continue; }
     if (!retail) { miss.push(it.name); log(`  ${it.name}: 오늘 소매 자료가 없어 지난 값을 둬요`); continue; }
     it.retail = retail; if (whole) it.wholesale = whole; else delete it.wholesale;
     if (w.show) it.variety = retail.variety;
     if (!it.season?.at || gap(it.season.at, kst()) >= 7) try { it.season = await seasonOf(R, '소매가') || it.season; } catch (e) { log(`  ${it.name} 월별 자료는 지난 값을 둬요. ${e.message}`); }
-    it.sources = SOURCE.survey; delete it.note;
+    it.retail.sources = SOURCE.survey;
     log(`  ${it.name}: ${retail.date} 소매 ${retail.unit} ${retail.price}원${whole ? `, 도매 ${whole.unit} ${whole.price}원` : ''}`);
   }
   return miss;
@@ -153,16 +157,21 @@ async function dayPrice(a, code, market, date) {
   const got = await rows('katSale/trades', { returnType: 'json', 'cond[trd_clcln_ymd::EQ]': date, 'cond[whsl_mrkt_cd::EQ]': market, 'cond[gds_lclsf_cd::EQ]': code.l, 'cond[gds_mclsf_cd::EQ]': code.m, ...(code.s ? { 'cond[gds_sclsf_cd::EQ]': code.s } : {}) });
   let won = 0, asKg = 0, asBox = 0;
   for (const r of got) {
+    if (a.pick && !a.pick(r)) continue;
     const g = { kg: 1, g: .001, 톤: 1000, t: 1000 }[String(r.unit_nm ?? '').trim().toLowerCase()], q = num(r.unit_qty), tot = num(r.unit_tot_qty), sum = num(r.totprc);
     if (!g || !q || !tot || !sum) continue;
     won += sum; asKg += tot * g; asBox += tot * q * g;
   }
-  return won ? [Math.round(won / asKg), Math.round(won / asBox)] : null;
+  return won ? [Math.round(won / asKg), Math.round(won / asBox), Math.round(asKg)] : null;
 }
 function settle(a, raw) { // 총물량이 kg인지 상자 수인지는 날마다가 아니라 모은 날 전체로 한 번에 정한다
   const v = Object.values(raw).filter(Boolean), hit = i => v.filter(p => p[i] >= a.range[0] && p[i] <= a.range[1]).length, i = hit(1) > hit(0) ? 1 : 0;
   return Object.fromEntries(Object.entries(raw).filter(([, p]) => p && p[i] >= a.range[0] && p[i] <= a.range[1]).map(([d, p]) => [d, p[i]]));
 }
+/* 거래량으로 가중한 평균. 거래일마다 들쭉날쭉한 품목에 쓴다 */
+const weigh = (days, raw, list) => { const kg = list.reduce((t, x) => t + (raw[x][2] || 1), 0); return kg ? Math.round(list.reduce((t, x) => t + days[x] * (raw[x][2] || 1), 0) / kg) : null; };
+const within = (days, target, n) => Object.keys(days).filter(x => gap(x, target) <= n);
+function pooled(days, raw, n) { const d = Object.keys(days).sort(); return Object.fromEntries(d.map((x, i) => [x, weigh(days, raw, d.slice(Math.max(0, i - n + 1), i + 1).filter(y => gap(y, x) <= 12))])); }
 function around(days, target, k = 5, far = 6) { // KAMIS처럼 그 무렵 거래일 5일 평균
   const d = Object.keys(days).sort(); if (!d.length) return null;
   const i = d.reduce((b, x, j) => gap(x, target) < gap(d[b], target) ? j : b, 0);
@@ -190,30 +199,18 @@ async function auction(data, cache) {
   }
   if (stop) log(`  ${stop.message}`);
   for (const { a, it, raw } of list) {
-    const days = settle(a, raw), d = Object.keys(days).sort(), last = d.at(-1);
-    if (!last || gap(last, now) > 12) { miss.push(it.name); log(`  ${it.name}: 최근 경매 자료가 없어요`); continue; }
-    const w = d.filter(x => gap(x, plus(last, -7)) <= 3).sort((x, y) => gap(x, plus(last, -7)) - gap(y, plus(last, -7)))[0];
-    it.auction = { unit: '1kg', base: 1000, kind: 'g', date: last, price: days[last], d1: days[d.at(-2)] ?? null, w1: days[w] ?? null, m1: around(days, plus(last, -30)), y1: around(days, plus(last, -365)), series: d.filter(x => gap(x, last) <= 60).map(x => [x, days[x]]) };
-    const ym = {}; for (const x of d) if (gap(x, now) < 760) (ym[x.slice(0, 4) + x.slice(5, 7)] ||= []).push(days[x]);
-    it.season = index(Object.entries(ym).map(([k, v]) => [k, median(v)]), '경매가 최근 2년') || it.season;
-    it.sources = SOURCE.auction; it.note = '가락시장에서 그날 거래된 모든 등급의 1kg 평균가예요.';
-    log(`  ${it.name}: ${last} 경매 1kg ${days[last]}원 (모은 날 ${d.length}일)`);
+    const each = settle(a, raw), days = a.pool ? pooled(each, raw, a.pool) : each, d = Object.keys(days).sort(), last = d.at(-1), fresh = last && gap(last, now) <= 12;
+    if (!fresh) { if (!it.retail) miss.push(it.name); log(`  ${it.name}: 최근 경매 자료가 없어요`); continue; }
+    const w = d.filter(x => gap(x, plus(last, -7)) <= 3).sort((x, y) => gap(x, plus(last, -7)) - gap(y, plus(last, -7)))[0], back = n => a.pool ? weigh(each, raw, within(each, plus(last, -n), 4)) : around(days, plus(last, -n));
+    const ym = {}; for (const x of d) if (gap(x, now) < 760) (ym[x.slice(0, 4) + x.slice(5, 7)] ||= []).push(x);
+    const season = index(Object.entries(ym).map(([k, v]) => [k, a.pool ? weigh(each, raw, v) : median(v.map(x => days[x]))]), '경매가 최근 2년');
+    it.auction = { unit: '1kg', base: 1000, kind: 'g', date: last, price: days[last], d1: days[d.at(-2)] ?? null, w1: days[w] ?? null, m1: back(30), y1: back(365), series: d.filter(x => gap(x, last) <= 60).map(x => [x, days[x]]),
+      ...(a.variety ? { variety: a.variety } : {}), ...(a.pool ? { avg: a.pool } : {}), sources: SOURCE.auction, note: a.note || '가락시장에서 그날 거래된 모든 등급의 1kg 평균가예요.', season: season || it.auction?.season || it.season };
+    if (a.variety) { it.variety = a.variety; if (it.retail && !/국산|그린/.test(it.retail.variety)) { delete it.retail; delete it.wholesale; } } // 그린 경매가가 있으면 골드 소매가는 쓰지 않는다
+    log(`  ${it.name}: ${last} 경매 1kg ${days[last]}원 (모은 날 ${d.length}일, 일주일 전 ${it.auction.w1}원, 한 달 전 ${it.auction.m1}원, 작년 ${it.auction.y1}원)`);
   }
   if (stop && miss.length === AUCTION.length) throw stop;
   return miss;
-}
-
-/* 키위 경매 자료가 어떤 품종으로 올라오는지 한 번 살펴본다 */
-async function peek(cache) {
-  const g = (await rows('katCode/goods', { returnType: 'json' })).filter(r => /참다래|키위/.test(`${r.gds_mclsf_nm}${r.gds_sclsf_nm}`));
-  log(`  키위 품목코드: ${g.map(r => `${r.gds_lclsf_cd}-${r.gds_mclsf_cd}-${r.gds_sclsf_cd} ${r.gds_mclsf_nm}/${r.gds_sclsf_nm}`).join(', ')}`);
-  const mid = [...new Map(g.map(r => [`${r.gds_lclsf_cd}-${r.gds_mclsf_cd}`, r])).values()];
-  for (const date of ['2026-12-24', '2026-12-23', '2026-12-22', '2026-11-25', '2025-12-24', '2025-12-23', '2025-06-24']) for (const r of mid) {
-    const got = await rows('katSale/trades', { returnType: 'json', 'cond[trd_clcln_ymd::EQ]': date, 'cond[whsl_mrkt_cd::EQ]': cache.market, 'cond[gds_lclsf_cd::EQ]': r.gds_lclsf_cd, 'cond[gds_mclsf_cd::EQ]': r.gds_mclsf_cd }), by = {};
-    for (const x of got) { const k = (by[`${x.gds_sclsf_nm}/${x.trd_se}/${x.unit_nm}`] ||= { kg: 0, won: 0, n: 0, from: {}, size: {} }), q = num(x.unit_tot_qty) || 0; k.kg += q; k.won += num(x.totprc) || 0; k.n++; k.from[x.plor_nm] = (k.from[x.plor_nm] || 0) + q; k.size[x.unit_qty] = (k.size[x.unit_qty] || 0) + 1; }
-    const top = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]).join('·');
-    log(`  ${date} ${r.gds_mclsf_nm} ${got.length}줄: ${Object.entries(by).sort((a, b) => b[1].kg - a[1].kg).map(([n, k]) => `${n} ${Math.round(k.kg)} ${Math.round(k.won / k.kg)}원 (${k.n}줄, ${top(k.from)}, ${top(k.size)})`).join(' | ')}`);
-  }
 }
 
 /* ---------- 실행 ---------- */
@@ -221,13 +218,13 @@ if (!KEY) { console.error('DATA_GO_KR_KEY가 비어 있어요. GitHub 저장소�
 const data = JSON.parse(await readFile(DATA, 'utf8')), cache = await readFile(CACHE, 'utf8').then(JSON.parse).catch(() => ({}));
 const name = id => data.items.find(x => x.id === id).name, missed = [], failed = [];
 for (const [label, run, ids] of [['KAMIS 시세', () => survey(data), SURVEY.map(x => x.id)], ['가락시장 경매', () => auction(data, cache), AUCTION.map(x => x.id)]]) {
-  try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
+  try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.filter(id => label.startsWith('KAMIS') || !data.items.find(x => x.id === id).retail).map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
 }
-try { await peek(cache); } catch (e) { log(`키위 살펴보기 실패: ${e.message}`); }
 await mkdir(new URL('.', CACHE), { recursive: true });
 await writeFile(CACHE, JSON.stringify(cache));
 if (failed.length < 2) {
-  data.mode = 'live'; data.generatedAt = kst() + new Date(NOW + 9 * 36e5).toISOString().slice(10, 19) + '+09:00'; data.missed = [...new Set(missed)];
+  data.mode = 'live'; data.generatedAt = kst() + new Date(NOW + 9 * 36e5).toISOString().slice(10, 19) + '+09:00'; const kiwi = data.items.find(x => x.id === 'kiwi'), ok = s => s?.date && gap(s.date, kst()) <= 14;
+  data.missed = [...new Set(missed)].filter(n => !(n === kiwi.name && (ok(kiwi.retail) || ok(kiwi.auction)))); // 키위는 소매와 경매 가운데 하나만 받아도 된다
   await writeFile(DATA, JSON.stringify(data));
 }
 log(`API 호출 ${calls}번. ${failed.length ? failed.join(', ') + ' 실패' : '모두 받았어요'}`);
