@@ -203,6 +203,19 @@ async function auction(data, cache) {
   return miss;
 }
 
+/* 키위 경매 자료가 어떤 품종으로 올라오는지 한 번 살펴본다 */
+async function peek(cache) {
+  const g = (await rows('katCode/goods', { returnType: 'json' })).filter(r => /참다래|키위/.test(`${r.gds_mclsf_nm}${r.gds_sclsf_nm}`));
+  log(`  키위 품목코드: ${g.map(r => `${r.gds_lclsf_cd}-${r.gds_mclsf_cd}-${r.gds_sclsf_cd} ${r.gds_mclsf_nm}/${r.gds_sclsf_nm}`).join(', ')}`);
+  const mid = [...new Map(g.map(r => [`${r.gds_lclsf_cd}-${r.gds_mclsf_cd}`, r])).values()];
+  for (const date of ['2026-12-24', '2026-12-23', '2026-12-22', '2026-11-25', '2025-12-24', '2025-12-23', '2025-06-24']) for (const r of mid) {
+    const got = await rows('katSale/trades', { returnType: 'json', 'cond[trd_clcln_ymd::EQ]': date, 'cond[whsl_mrkt_cd::EQ]': cache.market, 'cond[gds_lclsf_cd::EQ]': r.gds_lclsf_cd, 'cond[gds_mclsf_cd::EQ]': r.gds_mclsf_cd }), by = {};
+    for (const x of got) { const k = (by[`${x.gds_sclsf_nm}/${x.trd_se}/${x.unit_nm}`] ||= { kg: 0, won: 0, n: 0, from: {}, size: {} }), q = num(x.unit_tot_qty) || 0; k.kg += q; k.won += num(x.totprc) || 0; k.n++; k.from[x.plor_nm] = (k.from[x.plor_nm] || 0) + q; k.size[x.unit_qty] = (k.size[x.unit_qty] || 0) + 1; }
+    const top = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]).join('·');
+    log(`  ${date} ${r.gds_mclsf_nm} ${got.length}줄: ${Object.entries(by).sort((a, b) => b[1].kg - a[1].kg).map(([n, k]) => `${n} ${Math.round(k.kg)} ${Math.round(k.won / k.kg)}원 (${k.n}줄, ${top(k.from)}, ${top(k.size)})`).join(' | ')}`);
+  }
+}
+
 /* ---------- 실행 ---------- */
 if (!KEY) { console.error('DATA_GO_KR_KEY가 비어 있어요. GitHub 저장소의 Secrets에 인증키를 넣어 주세요.'); process.exit(1); }
 const data = JSON.parse(await readFile(DATA, 'utf8')), cache = await readFile(CACHE, 'utf8').then(JSON.parse).catch(() => ({}));
@@ -210,6 +223,7 @@ const name = id => data.items.find(x => x.id === id).name, missed = [], failed =
 for (const [label, run, ids] of [['KAMIS 시세', () => survey(data), SURVEY.map(x => x.id)], ['가락시장 경매', () => auction(data, cache), AUCTION.map(x => x.id)]]) {
   try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
 }
+try { await peek(cache); } catch (e) { log(`키위 살펴보기 실패: ${e.message}`); }
 await mkdir(new URL('.', CACHE), { recursive: true });
 await writeFile(CACHE, JSON.stringify(cache));
 if (failed.length < 2) {
