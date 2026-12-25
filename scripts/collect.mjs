@@ -13,8 +13,8 @@ const WAIT = (process.env.RETRY_WAIT || '1500,5000,12000').split(',').map(Number
 const MAX_CALLS = Number(process.env.MAX_CALLS || 700), DEADLINE = Date.now() + Number(process.env.MAX_MINUTES || 12) * 6e4;
 
 const SURVEY = [
-  { id: 'lettuce', item: /^상추/, variety: [/청/] },
-  { id: 'tomato', item: /^토마토/, variety: [/^토마토$|일반|완숙/, /./] },
+  { id: 'lettuce', item: /^상추/, variety: [/청/], box: true }, // box: 상자째 사는 품목. 달마다의 흐름도 도매가로 모은다
+  { id: 'tomato', item: /^토마토/, variety: [/^토마토$|일반|완숙/, /./], box: true },
   { id: 'kiwi', item: /^(참다래|키위)/, variety: [/국산|그린/, /./], show: true, days: 45 }, // 주스에 쓰는 그린을 먼저 찾는다. 철마다 국산과 수입이 번갈아 조사되어 45일 안의 값까지 쓴다
 ];
 const AUCTION = [ // range: 1kg에 있을 법한 값(원). 총물량이 kg인지 상자 수인지 가려낼 때 쓴다
@@ -97,7 +97,9 @@ function toPrice(r, old) {
   const date = iso(r.exmn_ymd), price = num(r.exmn_dd_prc);
   if (!date || !price) return null;
   const u = unitOf(r), keep = old && old.unit === u.unit && (old.variety ?? r.vrty_nm) === r.vrty_nm ? old.series || [] : [];
-  const series = [...new Map([...keep, [date, price]])].sort((a, b) => a[0] < b[0] ? -1 : 1).slice(-120);
+  const week = num(r.ww1_bfr_prc), day1 = num(r.dd1_bfr_prc), early = []; // 모으기 시작한 첫 며칠은 함께 오는 하루 전, 일주일 전 값으로 흐름을 채운다
+  if (keep.length < 8) { const dow = new Date(date).getUTCDay(); if (week) early.push([plus(date, -7), week]); if (day1 && keep.length < 3 && dow > 1) early.push([plus(date, -1), day1]); }
+  const series = [...new Map([...early, ...keep, [date, price]])].sort((a, b) => a[0] < b[0] ? -1 : 1).slice(-120);
   return { ...u, variety: r.vrty_nm, date, price, d1: num(r.dd1_bfr_prc), w1: num(r.ww1_bfr_prc), m1: num(r.mm1_bfr_prc), y1: num(r.yy1_bfr_prc), series };
 }
 async function seasonOf(r, kind) {
@@ -130,6 +132,10 @@ async function survey(data) {
     const R = pick(/소매/, w.variety), W = pick(/도매/, w.show && R ? [{ test: k => k === kind(R) }] : w.variety), retail = R && toPrice(R, it.retail), whole = W && toPrice(W, it.wholesale);
     if (w.show && it.auction && gap(it.auction.date, kst()) <= 14 && !(R && /국산|그린/.test(kind(R)))) { delete it.retail; delete it.wholesale; log(`  ${it.name}: 그린 소매 자료가 없어 경매가를 써요`); continue; }
     if (!retail) { miss.push(it.name); log(`  ${it.name}: 오늘 소매 자료가 없어 지난 값을 둬요`); continue; }
+    if (whole && w.box) {
+      whole.season = it.wholesale?.season;
+      if (!whole.season?.at || gap(whole.season.at, kst()) >= 7) try { whole.season = await seasonOf(W, '도매가') || whole.season; } catch (e) { log(`  ${it.name} 월별 도매 자료는 지난 값을 둬요. ${e.message}`); }
+    }
     it.retail = retail; if (whole) it.wholesale = whole; else delete it.wholesale;
     if (w.show) it.variety = retail.variety;
     if (!it.season?.at || gap(it.season.at, kst()) >= 7) try { it.season = await seasonOf(R, '소매가') || it.season; } catch (e) { log(`  ${it.name} 월별 자료는 지난 값을 둬요. ${e.message}`); }

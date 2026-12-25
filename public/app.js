@@ -17,16 +17,16 @@ const tri = up => `<svg width="11" height="10" viewBox="0 0 11 10" aria-hidden="
 const cross = n => `<svg width="${n}" height="${n}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3l14 14M17 3 3 17"/></svg>`;
 /* 화면에 보여 줄 단위와 그 무게(g). 100g이나 1kg으로 조사된 값을 마트에서 사는 단위로 환산한다.
    한 통의 무게는 가락시장에 가장 많이 들어오는 상자로 잡았다. 양상추는 10kg에 12통, 적채는 8kg에 6통 */
-const UNIT = {
-  lettuce: { unit: '4kg', g: 4000 },
-  iceberg: { unit: '1통', g: 10000 / 12, more: 6, box: '10kg 상자에 12통' },
-  tomato: { unit: '5kg', g: 5000 },
-  cabbage: { unit: '1통', g: 8000 / 6, box: '8kg 상자에 6통' },
+const UNIT = { // box: 상자째 사는 품목이라 소매가보다 도매가를 먼저 보여 준다
+  lettuce: { unit: '4kg', g: 4000, box: true },
+  iceberg: { unit: '6통', n: 6, head: 10000 / 12, from: '10kg 상자에 12통' },
+  tomato: { unit: '5kg', g: 5000, box: true },
+  cabbage: { unit: '1통', n: 1, head: 8000 / 6, from: '8kg 상자에 6통' },
 };
 /* 마트에서 흔히 파는 양. [버튼 글자, 양(kg, 통 또는 개)] */
 const PACK = {
-  lettuce: [['4kg', 4], ['2kg', 2], ['1kg', 1]],
-  iceberg: [['1통', 1], ['6통', 6], ['12통', 12]],
+  lettuce: [['4kg', 4], ['8kg', 8], ['2kg', 2]],
+  iceberg: [['6통', 6], ['12통', 12], ['1통', 1]],
   tomato: [['5kg', 5], ['10kg', 10], ['1kg', 1]],
   cabbage: [['1통', 1], ['2통', 2], ['6통', 6]],
   kiwi: [['10개', 10], ['30개', 30], ['100개', 100]],
@@ -37,11 +37,11 @@ function present(d) { // 받은 자료를 보여 줄 단위로 바꾼 사본을 
   for (const it of c.items) for (const k of ['retail', 'wholesale', 'auction']) {
     const s = it[k], u = UNIT[it.id]; if (s?.kind !== 'g') continue;
     s.g = s.base; if (!u) continue; // g: 보여 주는 단위 하나의 무게
-    const f = u.g / s.base, head = u.unit === '1통';
+    const g = u.g || u.n * u.head, f = g / s.base;
     s.from = { unit: s.unit, price: s.price };
     for (const x of ['price', 'd1', 'w1', 'm1', 'y1']) if (s[x]) s[x] *= f;
     s.series = (s.series || []).map(([a, b]) => [a, b * f]);
-    Object.assign(s, { unit: u.unit, g: u.g, base: head ? 1 : u.g, kind: head ? 'ea' : 'g' });
+    Object.assign(s, { unit: u.unit, g, base: u.n || g, kind: u.n ? 'ea' : 'g' });
   }
   return c;
 }
@@ -49,14 +49,16 @@ function present(d) { // 받은 자료를 보여 줄 단위로 바꾼 사본을 
 let data = null, cur = null, lastFetch = 0, gone = null, homeY = 0;
 let view = {}, draft = {}, log = store.get('vp.log.v1', {});
 const home = $('#home'), detail = $('#detail'), wide = matchMedia('(min-width:900px)');
-const main = it => it.auction && (!it.retail || late(it.retail)) ? it.auction : it.retail || it.auction; // 소매 조사가 쉬는 철에는 경매가를 쓴다
-const several = (it, s) => UNIT[it.id]?.more ? `${UNIT[it.id].more}통 ${won(s.price * UNIT[it.id].more)}` : ''; // 여러 통 값
-const both = it => main(it) === it.retail && it.wholesale; // 소매가와 도매가를 바꿔 볼 수 있는지
-const shown = it => view[it.id] === 'wholesale' && both(it) ? it.wholesale : main(it);
+const main = it => UNIT[it.id]?.box && it.wholesale && !late(it.wholesale) ? it.wholesale : it.auction && (!it.retail || late(it.retail)) ? it.auction : it.retail || it.auction; // 소매 조사가 쉬는 철에는 경매가를 쓴다
+const several = (it, s) => UNIT[it.id]?.n > 1 ? `1통 ${won(s.price / UNIT[it.id].n)}` : ''; // 상자 값 옆에 보여 줄 한 통 값
+const both = it => it.retail && it.wholesale && main(it) !== it.auction; // 도매가와 소매가를 바꿔 볼 수 있는지
+const shown = it => both(it) && it[view[it.id]] || main(it);
+const packs = it => PACK[it.id === 'kiwi' && counted(main(it).unit) === 'kg' ? 'kiwiKg' : it.id];
+const blank = it => ({ won: '', qty: String(packs(it)[0][1]) }); // 늘 사는 양을 미리 채워 두어 가격만 넣으면 되게 한다
 const counted = u => /(개|통)$/.exec(u)?.[1] || 'kg'; // 양을 무엇으로 세는지
 const wrote = (it, x) => counted(x.u || (it.id === 'kiwi' ? '10개' : '1kg')); // 산 가격을 적을 때 센 단위
 function logPer(it, x) { // 예전에 적은 가격을 지금 보여 주는 단위의 값으로 바꾼다. 무게를 모르는 개수는 개수끼리만 견준다
-  const s = main(it), c = wrote(it, x), g = c === 'kg' ? x.q * 1000 : c === '통' ? x.q * UNIT[it.id].g : 0;
+  const s = main(it), c = wrote(it, x), g = c === 'kg' ? x.q * 1000 : c === '통' ? x.q * UNIT[it.id].head : 0;
   return g && s.g ? x.w / g * s.g : c === '개' && counted(s.unit) === '개' ? x.w / x.q * s.base : null;
 }
 const kindName = (it, s) => s === it.auction ? '경매가' : s === it.wholesale ? '도매가' : '소매가';
@@ -77,7 +79,7 @@ function versus(r) {
 /* 별점은 작년 이맘때와 비교한 값으로만 매기고, 오르내리는 흐름은 섞지 않고 옆에 따로 보여 준다 */
 const rate = r => !(r > 0) ? 0 : r <= .75 ? 5 : r <= .9 ? 4 : r < 1.1 ? 3 : r < 1.3 ? 2 : 1;
 const stars = (r, n = 18) => rate(r) ? `<svg class="stars" width="${n * 5}" height="${n}" viewBox="0 0 100 20" role="img" aria-label="별 5개 중 ${rate(r)}개">${[0, 1, 2, 3, 4].map(i => `<path transform="translate(${i * 20} 0)" d="M10 2l2.4 5 5.5.8-4 3.9 1 5.5-4.9-2.6-4.9 2.6 1-5.5-4-3.9 5.5-.8z"${i < rate(r) ? '' : ' opacity=".26"'}/>`).join('')}</svg>` : '<span></span>';
-const season = it => main(it).season || it.season;
+const season = it => shown(it).season || it.season;
 /* 요즘 흐름: 최근 조사한 닷새 평균을 그 앞 닷새와 견준다. 모은 날이 모자라면 일주일 전 값과 견준다 */
 function move(s) {
   if (!s || s.span === 'year') return null;
@@ -130,7 +132,7 @@ function renderDetail() {
   const s = shown(it), year = s.span === 'year', kn = kindName(it, s), old = late(s), v = versus(ratio(s));
   const rows = (year ? [['올해 평균', s.price], ['작년 평균', s.y1]] : [[old ? day(s.date) : '지금', s.price], ['일주일 전', s.w1], ['한 달 전', s.m1], ['작년 이맘때', s.y1]]).filter(x => x[1]);
   const max = Math.max(...rows.map(x => x[1])), L = lead(it), m = move(L);
-  const d = draft[it.id] ||= { won: '', qty: '' }, cu = counted(main(it).unit);
+  const d = draft[it.id] ||= blank(it), cu = counted(main(it).unit);
   const idx = season(it)?.idx, ok = idx ? idx.map((x, i) => [x, i + 1]).filter(x => x[0]) : [];
   const mx = ok.length && ok.reduce((a, b) => b[0] > a[0] ? b : a), mn = ok.length && ok.reduce((a, b) => b[0] < a[0] ? b : a);
   detail.className = 'i-' + it.id;
@@ -139,11 +141,11 @@ function renderDetail() {
     <p class="big">${won(s.price)}<small>${esc(s.unit)} ${kn}${several(it, s) ? `, ${several(it, s)}` : ''}</small></p><p class="rate">${stars(ratio(s), 24)}${m ? `<span>${kindName(it, L)} ${moving(m)}</span>` : ''}</p><p class="say">${(year || old ? [trend(s), v.say] : [v.say, trend(s)]).filter(Boolean).join('. ')}</p></div>
   <div class="body">
     <section><h3>${year ? '올해와 작년' : '지금과 그때'}</h3>
-      ${both(it) ? `<div class="seg" style="margin-top:12px"><button data-v="retail" aria-pressed="${s === it.retail}">소매가</button><button data-v="wholesale" aria-pressed="${s === it.wholesale}">도매가</button></div>` : ''}
+      ${both(it) ? `<div class="seg" style="margin-top:12px">${(main(it) === it.wholesale ? ['wholesale', 'retail'] : ['retail', 'wholesale']).map(k => `<button data-v="${k}" aria-pressed="${s === it[k]}">${kindName(it, it[k])}</button>`).join('')}</div>` : ''}
       <dl class="cmp">${rows.map(([n, x], i) => `<dt class="${i ? '' : 'now'}">${n}</dt><dd><i style="width:${(x / max * 66).toFixed(1)}%"></i><b>${won(x)}</b></dd>`).join('')}</dl>
       ${hints(it)}</section>
     <section class="calc"><h3>마트 가격 비교</h3>
-      <div class="chips">${PACK[it.id === 'kiwi' && cu === 'kg' ? 'kiwiKg' : it.id].map(([n, q]) => `<button data-q="${q}" aria-pressed="${+d.qty === q}">${n}</button>`).join('')}</div>
+      <div class="chips">${packs(it).map(([n, q]) => `<button data-q="${q}" aria-pressed="${+d.qty === q}">${n}</button>`).join('')}</div>
       <div class="fields"><label>마트 가격<span><input id="f-won" inputmode="numeric" autocomplete="off" value="${esc(d.won)}"><em>원</em></span></label>
         <label>양<span><input id="f-qty" inputmode="decimal" autocomplete="off" value="${esc(d.qty)}"><em>${cu}</em></span></label></div>
       <div class="res" id="res" aria-live="polite" aria-atomic="true"></div>
@@ -152,8 +154,8 @@ function renderDetail() {
     ${ok.length ? `<section><h3>${mx[0] / mn[0] < 1.2 ? `${ok.length < 12 ? '자료가 있는 달끼리는' : '달마다'} 큰 차이가 없어요` : `${mx[1]}월이 가장 비싸고 ${mn[1]}월이 가장 싼 편이에요`}</h3>
       <div class="mon" id="mon">${idx.map((x, i) => `<button data-m="${i}" class="${i === new Date().getMonth() ? 'cur' : ''}${x ? '' : ' none'}" aria-label="${i + 1}월 ${x ? `평소의 ${(x / 100).toFixed(1)}배` : '자료 없음'}"><i style="height:${x ? (x / mx[0] * 100).toFixed(1) : 0}%"></i>${i + 1}</button>`).join('')}</div>
       <div class="row" style="margin-top:8px"><output id="o-mon"></output></div></section>` : ''}
-    <section class="src"><p>${main(it) === it.auction ? `${it.variety ? '지금은 그린 키위의 정부 소매 조사가 쉬는 때라' : '정부 소매 조사에 없는 품목이라'} 도매시장 경매가를 보여 줘요. 마트 값은 보통 이보다 비싸요.` : '소매가는 전국 전통시장과 대형마트를 조사한 평균이에요. 식자재 마트 값과는 차이가 날 수 있어요.'}${main(it).note || it.note ? ' ' + esc(main(it).note || it.note) : ''}</p>
-      ${s.from && s.from.unit !== s.unit ? `<p>${esc(s.from.unit)}에 ${won(s.from.price)}으로 ${s === it.auction ? '거래된' : '조사된'} 값을 ${esc(s.unit)}으로 환산했어요.${UNIT[it.id].box ? ` 가락시장에 가장 많이 들어오는 크기(${UNIT[it.id].box})로 계산해서 한 통은 ${s.g < 1000 ? `${Math.round(s.g)}g` : `${(s.g / 1000).toFixed(1)}kg`}이에요.` : ''}</p>` : ''}
+    <section class="src"><p>${main(it) === it.auction ? `${it.variety ? '지금은 그린 키위의 정부 소매 조사가 쉬는 때라' : '정부 소매 조사에 없는 품목이라'} 도매시장 경매가를 보여 줘요. 마트 값은 보통 이보다 비싸요.` : s === it.wholesale ? '도매가는 도매시장 중도매인이 소상인에게 파는 값을 조사한 평균이에요. 마트 값은 보통 이보다 비싸요.' : '소매가는 전국 전통시장과 대형마트를 조사한 평균이에요. 식자재 마트 값과는 차이가 날 수 있어요.'}${main(it).note || it.note ? ' ' + esc(main(it).note || it.note) : ''}</p>
+      ${s.from && s.from.unit !== s.unit ? `<p>${esc(s.from.unit)}에 ${won(s.from.price)}으로 ${s === it.auction ? '거래된' : '조사된'} 값을 ${esc(s.unit)}으로 환산했어요.${UNIT[it.id].head ? ` 가락시장에 가장 많이 들어오는 크기(${UNIT[it.id].from})로 계산해서 한 통은 ${UNIT[it.id].head < 1000 ? `${Math.round(UNIT[it.id].head)}g` : `${(UNIT[it.id].head / 1000).toFixed(1)}kg`}이에요.` : ''}</p>` : ''}
       <p>별은 작년 이맘때와 비교해 매겨요. 비슷하면 셋, 10% 넘게 싸면 넷, 25% 넘게 싸면 다섯이에요. 10% 넘게 비싸면 둘, 30% 넘게 비싸면 하나예요. 흐름은 최근 닷새 평균을 그 앞 닷새와 비교해요.</p>
       <p>자료: ${(main(it).sources || it.sources).map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join(', ')}</p></section>
   </div>`;
@@ -189,15 +191,16 @@ function read(it) {
 function calc() {
   const it = data.items.find(x => x.id === cur), s = main(it), c = read(it), box = $('#res');
   $('#save').hidden = !c;
-  if (!c) { box.innerHTML = `<p>마트 가격표의 가격과 양을 넣으면 ${s === it.auction ? '경매가와' : '소매 평균과'} 비교해 드려요.</p>`; return; }
+  if (!c) { box.innerHTML = `<p>마트 가격표의 가격과 양을 넣으면 ${s === it.auction ? '경매가와' : s === it.wholesale ? '도매가와' : '소매 평균과'} 비교해 드려요.</p>`; return; }
   const r = c.per / s.price, a = [];
   a.push(`${esc(s.unit)}에 ${won(c.per)}꼴이에요.`);
   let b;
   if (s === it.auction) { b = `${sort(it)} 경매가의 ${r.toFixed(1)}배예요`.trim(); }
   else {
-    const n = `${sort(it)} 소매 평균`.trim();
-    b = pct(r - 1) < 3 ? `${n}과 비슷해요` : `${n}보다 ${pct(r - 1)}% ${r < 1 ? '싸요' : '비싸요'}`;
-    if (it.wholesale && s.kind === 'g') { const w = c.per / s.base / (it.wholesale.price / it.wholesale.base) - 1; a.push(pct(w) < 3 ? '도매가와 비슷해요.' : `도매가보다는 ${pct(w)}% ${w < 0 ? '싸요' : '비싸요'}.`); }
+    const than = (o, x, t) => { const n = o === it.wholesale ? '도매가' : `${sort(it)} 소매 평균`.trim(); return pct(x - 1) < 3 ? `${josa(n, '과', '와')} 비슷해요` : `${n}보다${t} ${pct(x - 1)}% ${x < 1 ? '싸요' : '비싸요'}`; };
+    b = than(s, r, '');
+    const o = both(it) && (s === it.wholesale ? it.retail : it.wholesale);
+    if (o?.g && s.g) a.push(than(o, c.per / s.g / (o.price / o.g), '는') + '.');
   }
   const p = (log[it.id] || []).find(x => logPer(it, x));
   if (p) { const g = c.per / logPer(it, p) - 1; a.push(pct(g) < 1 ? `지난번(${day(p.d)})과 같아요.` : `지난번(${day(p.d)})보다 ${pct(g)}% ${g < 0 ? '싸요' : '비싸요'}.`); }
@@ -260,8 +263,8 @@ detail.addEventListener('click', e => {
   else if (b.id === 'save') {
     const c = read(it); if (!c) return;
     (log[cur] ||= []).unshift({ d: today(), w: c.w, q: c.q, per: Math.round(c.per), u: main(it).unit });
-    const ok = store.set('vp.log.v1', log); draft[cur] = { won: '', qty: '' }; gone = null;
-    $('#f-won').value = $('#f-qty').value = ''; press(); logs(); calc();
+    const ok = store.set('vp.log.v1', log); draft[cur] = blank(it); gone = null;
+    $('#f-won').value = ''; $('#f-qty').value = draft[cur].qty; press(); logs(); calc();
     $('#res').innerHTML = `<b>${ok ? '기록했어요' : '이번에만 보여요'}</b><p>${ok ? '다음에 가격을 넣으면 이번 값과도 비교해 드려요. 기록은 이 기기에만 남아요.' : '이 브라우저가 저장을 막아 두어서, 닫으면 기록이 사라져요.'}</p>`;
   }
   else if (b.dataset.del) { gone = { id: cur, i: +b.dataset.del, x: log[cur].splice(+b.dataset.del, 1)[0] }; store.set('vp.log.v1', log); logs(); calc(); }
