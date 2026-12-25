@@ -13,7 +13,7 @@ const MAX_CALLS = Number(process.env.MAX_CALLS || 700), DEADLINE = Date.now() + 
 const SURVEY = [
   { id: 'lettuce', item: /^상추/, variety: [/청/] },
   { id: 'tomato', item: /^토마토/, variety: [/^토마토$|일반|완숙/, /./] },
-  { id: 'kiwi', item: /^(참다래|키위)/, variety: [/국산/, /그린/, /./], show: true },
+  { id: 'kiwi', item: /^(참다래|키위)/, variety: [/국산/, /그린/, /./], show: true, days: 45 }, // 주스에 쓰는 그린을 먼저 찾는다. 철마다 국산과 수입이 번갈아 조사되어 45일 안의 값까지 쓴다
 ];
 const AUCTION = [ // range: 1kg에 있을 법한 값(원). 총물량이 kg인지 상자 수인지 가려낼 때 쓴다
   { id: 'iceberg', names: ['양상추', '양상치', '결구상추'], like: /상추|상치/, range: [600, 13000] },
@@ -119,9 +119,10 @@ async function survey(data) {
     const kind = r => String(r.vrty_nm).trim();
     const pick = (re, variety) => { // 소매 또는 도매에서 품종 순서대로, 상품 등급 먼저, 최근 날짜 먼저
       const c = mine.filter(r => re.test(r.se_nm)), top = c.map(r => iso(r.exmn_ymd)).sort().at(-1);
-      for (const v of variety) { const f = c.filter(r => v.test(kind(r)) && gap(iso(r.exmn_ymd), top) <= 10); if (f.length) return f.find(r => /^상품?$/.test(String(r.grd_nm).trim())) || f[0]; }
+      for (const v of variety) { const f = c.filter(r => v.test(kind(r)) && (w.days ? gap(iso(r.exmn_ymd), kst()) <= w.days : gap(iso(r.exmn_ymd), top) <= 10)); if (f.length) return f.find(r => /^상품?$/.test(String(r.grd_nm).trim())) || f[0]; }
       return null;
     };
+    if (w.show) log(`  ${it.name} 조사 목록: ${all.filter(r => w.item.test(String(r.item_nm).trim())).map(r => `${r.se_nm} ${kind(r)} ${r.grd_nm} ${iso(r.exmn_ymd)} ${num(r.exmn_dd_prc) ?? '값 없음'}`).join(', ')}`);
     const R = pick(/소매/, w.variety), W = pick(/도매/, w.show && R ? [{ test: k => k === kind(R) }] : w.variety), retail = R && toPrice(R, it.retail), whole = W && toPrice(W, it.wholesale);
     if (!retail) { miss.push(it.name); log(`  ${it.name}: 오늘 소매 자료가 없어 지난 값을 둬요`); continue; }
     it.retail = retail; if (whole) it.wholesale = whole; else delete it.wholesale;
@@ -183,7 +184,7 @@ async function auction(data, cache) {
   for (const days of [recent, past]) for (const { a, it, code, raw } of list) { // 두 품목의 최근 값부터 채우고, 남는 시간에 지난 자료를 모은다
     await pool([...new Set(days)].filter(d => !(d in raw) && new Date(d).getUTCDay() !== 0), 4, async d => {
       if (stop) return;
-      try { const p = await dayPrice(a, code, cache.market, d); if (p || gap(d, now) > 5) raw[d] = p; } // 최근 5일의 빈 날은 정산이 늦은 것일 수 있어 다시 본다
+      try { const p = await dayPrice(a, code, cache.market, d); if (p || gap(d, now) > 10) raw[d] = p; } // 최근 열흘의 빈 날은 정산이 늦은 것일 수 있어 다시 본다
       catch (e) { if (e.fatal) stop = e; else log(`  ${it.name} ${d}: ${e.message}`); }
     });
   }

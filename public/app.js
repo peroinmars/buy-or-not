@@ -31,6 +31,11 @@ const main = it => it.retail || it.auction;
 const shown = it => view[it.id] === 'wholesale' && it.wholesale ? it.wholesale : main(it);
 const kindName = (it, s) => s === it.auction ? '경매가' : s === it.wholesale ? '도매가' : '소매가';
 
+/* 작년 값이 없으면 나누지 않고 0으로 둔다. 0이면 별도 배수도 보여 주지 않는다 */
+const ratio = s => s?.price > 0 && s.y1 > 0 ? s.price / s.y1 : 0;
+const newest = () => data.items.map(it => main(it)?.date).filter(Boolean).sort().at(-1);
+const late = s => !!s.date && ms(newest()) - ms(s.date) > 7 * 864e5; // 다른 품목보다 일주일 넘게 묵은 값
+const sort = it => (it.variety || '').replace(/\(.*?\)|뉴질랜드/g, '').trim(); // 키위 품종: 국산, 그린, 골드
 /* 작년 대비를 말로 */
 function versus(r) {
   if (!(r > 0)) return { k: '', chip: '작년 자료 없음', say: '작년 자료가 아직 없어요' };
@@ -49,10 +54,11 @@ function move(s) {
   const g = P.length >= 8 ? avg(P.slice(-5)) / avg(P.slice(-10, -5)) - 1 : s.w1 ? s.price / s.w1 - 1 : null;
   return g === null ? null : { g, k: g >= .05 ? 'up' : g <= -.05 ? 'down' : '' };
 }
-const lead = it => [it.auction, it.wholesale, it.retail].find(move); // 마트 값보다 먼저 움직이는 경매가와 도매가부터 본다
+const lead = it => [it.auction, it.wholesale, it.retail].find(s => s && !late(s) && move(s)); // 마트 값보다 먼저 움직이는 경매가와 도매가부터 본다
 const moving = m => `<b>${{ up: '오르는 중', down: '내리는 중' }[m.k] || '큰 변화 없음'}</b>${m.k ? tri(m.k === 'up') : ''}`;
 function trend(s) {
   if (s.span === 'year') return '올해 평균값이에요';
+  if (late(s)) return `${day(s.date)}에 조사한 값이에요`;
   if (!s.w1) return '';
   const w = s.price / s.w1 - 1;
   return pct(w) < 3 ? '일주일 전과 비슷해요' : `일주일 새 ${pct(w)}% ${w > 0 ? '올랐어요' : '내렸어요'}`;
@@ -60,21 +66,21 @@ function trend(s) {
 
 function renderHome() {
   const its = data.items.filter(it => main(it)?.price);
-  const rs = its.map(it => ({ n: it.name, r: main(it).price / main(it).y1 })).filter(x => x.r > 0);
+  const rs = its.map(it => ({ n: it.name, r: ratio(main(it)) })).filter(x => x.r > 0);
   const hi = rs.filter(x => x.r >= 1.1).sort((a, b) => b.r - a.r), lo = rs.filter(x => x.r <= .9).sort((a, b) => a.r - b.r);
   const top = hi[0] || lo[0];
   $('#finding').innerHTML = (top ? [josa(top.n, '이', '가'), versus(top.r).say] : ['오늘은 모두', '작년과 비슷해요']).map(t => `<span>${esc(t)}</span>`).join(' ');
   const more = hi.slice(1).map(x => x.n), cheap = (hi[0] ? lo : lo.slice(1)).map(x => x.n);
   $('#tip').textContent = more.length && cheap.length ? `${names(more)}도 비싸고, ${josa(names(cheap), '은', '는')} 싸요.`
     : cheap.length ? `${josa(names(cheap), hi[0] ? '은' : '도', hi[0] ? '는' : '도')} 작년보다 싸요.` : more.length ? `${names(more)}도 작년보다 비싸요.` : '';
-  const last = its.map(it => main(it).date).filter(Boolean).sort().at(-1);
+  const last = newest();
   $('#asof').textContent = last ? `${day(last)}까지 모은 시세` : '';
   const layer = it => {
-    const s = main(it), r = s.price / s.y1, m = move(lead(it));
+    const s = main(it), r = ratio(s), m = move(lead(it));
     const h = Math.round(Math.min(180, Math.max(82, 97 * (r > 0 ? r : 1) ** .68)));
     return `<a class="layer i-${esc(it.id)}" href="#${esc(it.id)}" style="--h:${h}px"${it.id === cur ? ' aria-current="true"' : ''}>
-      <span class="nm">${esc(it.name)}<small>${kindName(it, s)}</small></span>${stars(r)}
-      <span class="pr">${won(s.price)}<small>/${esc(s.unit)}</small></span><span class="tr">${versus(r).chip}<br>${m ? moving(m) : s.span === 'year' ? '올해 평균값' : ''}</span></a>`;
+      <span class="nm">${esc(it.name)}<small>${esc(sort(it))} ${kindName(it, s)}</small></span>${stars(r)}
+      <span class="pr">${won(s.price)}<small>/${esc(s.unit)}</small></span><span class="tr">${versus(r).chip}<br>${late(s) ? `${day(s.date)} 값` : m ? moving(m) : s.span === 'year' ? '올해 평균값' : ''}</span></a>`;
   };
   $('#layers').innerHTML = its.filter(it => it.id !== 'kiwi').map(layer).join('');
   $('#juice').innerHTML = its.filter(it => it.id === 'kiwi').map(layer).join('');
@@ -88,8 +94,8 @@ function renderHome() {
 function renderDetail() {
   const it = data.items.find(x => x.id === cur);
   if (!it) return;
-  const s = shown(it), year = s.span === 'year', kn = kindName(it, s), v = versus(s.price / s.y1);
-  const rows = (year ? [['올해 평균', s.price], ['작년 평균', s.y1]] : [['지금', s.price], ['일주일 전', s.w1], ['한 달 전', s.m1], ['작년 이맘때', s.y1]]).filter(x => x[1]);
+  const s = shown(it), year = s.span === 'year', kn = kindName(it, s), old = late(s), v = versus(ratio(s));
+  const rows = (year ? [['올해 평균', s.price], ['작년 평균', s.y1]] : [[old ? day(s.date) : '지금', s.price], ['일주일 전', s.w1], ['한 달 전', s.m1], ['작년 이맘때', s.y1]]).filter(x => x[1]);
   const max = Math.max(...rows.map(x => x[1])), L = lead(it), m = move(L);
   const d = draft[it.id] ||= { won: '', qty: '' }, ea = main(it).kind === 'ea';
   const idx = it.season?.idx, ok = idx ? idx.map((x, i) => [x, i + 1]).filter(x => x[0]) : [];
@@ -97,7 +103,7 @@ function renderDetail() {
   detail.className = 'i-' + it.id;
   detail.innerHTML = `
   <div class="head"><h2>${esc(it.name)}${it.variety ? ` <span style="font-weight:400;font-size:16px">${esc(it.variety)}</span>` : ''}</h2><button class="x" id="close" aria-label="닫기">${cross(20)}</button>
-    <p class="big">${won(s.price)}<small>${esc(s.unit)} ${kn}</small></p><p class="rate">${stars(s.price / s.y1, 24)}${m ? `<span>${kindName(it, L)} ${moving(m)}</span>` : ''}</p><p class="say">${(year ? [trend(s), v.say] : [v.say, trend(s)]).filter(Boolean).join('. ')}</p></div>
+    <p class="big">${won(s.price)}<small>${esc(s.unit)} ${kn}</small></p><p class="rate">${stars(ratio(s), 24)}${m ? `<span>${kindName(it, L)} ${moving(m)}</span>` : ''}</p><p class="say">${(year || old ? [trend(s), v.say] : [v.say, trend(s)]).filter(Boolean).join('. ')}</p></div>
   <div class="body">
     <section><h3>${year ? '올해와 작년' : '지금과 그때'}</h3>
       ${it.retail && it.wholesale ? `<div class="seg" style="margin-top:12px"><button data-v="retail" aria-pressed="${s === it.retail}">소매가</button><button data-v="wholesale" aria-pressed="${s === it.wholesale}">도매가</button></div>` : ''}
@@ -129,12 +135,12 @@ function hints(it) {
     if (a >= 1.2 && a / b >= 1.25) out.push(`도매가는 한 달 새 ${a.toFixed(1)}배, 소매가는 ${b.toFixed(1)}배가 됐어요. 마트 값이 더 오를 수 있어요.`);
     else if (a <= .85 && b / a >= 1.2) out.push(`도매가는 한 달 새 ${pct(1 - a)}% 내렸어요. 마트 값도 더 내릴 수 있어요.`);
   }
-  const k = rate(main(it).price / main(it).y1), m = move(lead(it));
+  const k = rate(ratio(main(it))), m = move(lead(it));
   if (!out.length && k && m?.k) out.push(m.k === 'up'
     ? (k > 3 ? '작년보다 싼데 오르는 중이에요. 더 오르기 전에 사 두는 편이 나아요.' : k < 3 ? '비싼데 더 오르는 중이에요. 꼭 쓸 만큼은 미루지 않는 편이 나아요.' : '작년과 비슷하지만 오르는 중이에요.')
     : (k > 3 ? '작년보다 싸고 요즘은 내리는 중이에요. 서두르지 않아도 돼요.' : k < 3 ? '비싸지만 내리는 중이에요. 급하지 않으면 며칠 기다려 볼 만해요.' : '작년과 비슷하고 내리는 중이에요.'));
   if (it.id === 'lettuce') {
-    const o = data.items.find(x => x.id === 'iceberg'), a = main(it).price / main(it).y1, m = o && main(o), b = m && m.price / m.y1;
+    const o = data.items.find(x => x.id === 'iceberg'), a = ratio(main(it)), b = ratio(o && main(o));
     if (a >= 1.3 && b && b < a - .1) out.push(`대신 쓸 <a href="#iceberg">양상추</a>는 ${b >= 1.1 ? `작년의 ${b.toFixed(1)}배로 덜 올랐어요` : versus(b).say}.`);
   }
   return out.map(t => `<p class="hint">${t}</p>`).join('');
@@ -155,7 +161,8 @@ function calc() {
   let b;
   if (s === it.auction) { b = `경매가의 ${r.toFixed(1)}배예요`; }
   else {
-    b = pct(r - 1) < 3 ? '소매 평균과 비슷해요' : `소매 평균보다 ${pct(r - 1)}% ${r < 1 ? '싸요' : '비싸요'}`;
+    const n = `${sort(it)} 소매 평균`.trim();
+    b = pct(r - 1) < 3 ? `${n}과 비슷해요` : `${n}보다 ${pct(r - 1)}% ${r < 1 ? '싸요' : '비싸요'}`;
     if (it.wholesale && s.kind === 'g') { const w = c.per / s.base / (it.wholesale.price / it.wholesale.base) - 1; a.push(pct(w) < 3 ? '도매가와 비슷해요.' : `도매가보다는 ${pct(w)}% ${w < 0 ? '싸요' : '비싸요'}.`); }
   }
   const p = (log[it.id] || [])[0];
@@ -197,7 +204,7 @@ function route(user) {
   if (!data) return;
   const id = location.hash.slice(1), hit = data.items.some(x => x.id === id && main(x)?.price);
   const was = cur;
-  cur = hit ? id : wide.matches ? (cur || data.items.map(x => [x.id, main(x)?.price / main(x)?.y1 || 0]).sort((a, b) => b[1] - a[1])[0][0]) : null;
+  cur = hit ? id : wide.matches ? (cur || data.items.map(x => [x.id, ratio(main(x))]).sort((a, b) => b[1] - a[1])[0][0]) : null;
   if (cur !== was) gone = null;
   detail.hidden = !cur;
   const over = !!cur && !wide.matches;
