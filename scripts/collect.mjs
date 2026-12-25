@@ -8,7 +8,7 @@ const BASE = process.env.API_BASE || 'https://apis.data.go.kr/B552845';
 const KEY = (process.env.DATA_GO_KR_KEY || '').trim();
 const DATA = new URL('../public/data.json', import.meta.url), CACHE = new URL('../cache/auction.json', import.meta.url);
 const NOW = process.env.NOW ? Date.parse(process.env.NOW) : Date.now();
-const MAX_CALLS = Number(process.env.MAX_CALLS || 700);
+const MAX_CALLS = Number(process.env.MAX_CALLS || 700), DEADLINE = Date.now() + Number(process.env.MAX_MINUTES || 12) * 6e4;
 
 const SURVEY = [
   { id: 'lettuce', item: /^상추/, variety: [/청/] },
@@ -34,7 +34,9 @@ const num = v => { const n = Number(String(v ?? '').replace(/,/g, '').trim()); r
 const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const sleep = t => new Promise(r => setTimeout(r, t));
-const log = (...a) => console.log(...a);
+const SECRET = [KEY, encodeURIComponent(KEY), (() => { try { return decodeURIComponent(KEY); } catch { return ''; } })()].filter(Boolean);
+const clean = t => SECRET.reduce((x, k) => x.split(k).join('(인증키)'), String(t)); // 이 기록은 공개 저장소에 남으므로 인증키가 섞이면 가린다
+const log = t => console.log(clean(t));
 
 /* ---------- 공공데이터포털 호출 ---------- */
 class ApiError extends Error { constructor(m, fatal) { super(m); this.fatal = fatal; } }
@@ -54,7 +56,7 @@ async function get(path, params, page) {
   const url = `${BASE}/${path}?serviceKey=${KEY.includes('%') ? KEY : encodeURIComponent(KEY)}&${new URLSearchParams({ pageNo: page, numOfRows: 1000, ...params })}`;
   let last;
   for (let i = 0; i < 3; i++) {
-    if (++calls > MAX_CALLS) throw new ApiError('이번 실행에서 부를 수 있는 횟수를 다 썼어요. 나머지는 다음 실행에서 채워요.', true);
+    if (++calls > MAX_CALLS || Date.now() > DEADLINE) throw new ApiError('이번 실행에서 쓸 횟수나 시간을 다 썼어요. 나머지는 다음 실행에서 채워요.', true);
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(25000) }), t = await r.text(), g = gate(t, name, r.status);
       if (g) throw g;
@@ -144,7 +146,7 @@ async function codes(cache) {
   }
   let mk = null; try { mk = (await rows('katCode/wholesaleMarkets', { returnType: 'json' })).find(r => /가락/.test(r.whsl_mrkt_nm))?.whsl_mrkt_cd; } catch { /* 없으면 알려진 코드를 쓴다 */ }
   cache.market = mk || '110001';
-  log('경매 품목코드', JSON.stringify(cache.codes), '시장', cache.market);
+  log(`경매 품목코드 ${JSON.stringify(cache.codes)} 시장 ${cache.market}`);
 }
 async function dayPrice(a, code, market, date) {
   const got = await rows('katSale/trades', { returnType: 'json', 'cond[trd_clcln_ymd::EQ]': date, 'cond[whsl_mrkt_cd::EQ]': market, 'cond[gds_lclsf_cd::EQ]': code.l, 'cond[gds_mclsf_cd::EQ]': code.m, ...(code.s ? { 'cond[gds_sclsf_cd::EQ]': code.s } : {}) });
@@ -167,26 +169,36 @@ function around(days, target, k = 5, far = 6) { // KAMIS처럼 그 무렵 거래
   return w.length ? Math.round(mean(w.map(x => days[x]))) : null;
 }
 async function auction(data, cache) {
-  await codes(cache); const miss = [], now = kst();
+  await codes(cache); const miss = [], now = kst(), list = [];
   for (const a of AUCTION) {
     const it = data.items.find(x => x.id === a.id), code = cache.codes[a.id];
-    if (!code) { miss.push(it.name); log(`  ${it.name}: 품목코드를 찾지 못했어요`); continue; }
-    const raw = (cache.days ||= {})[a.id] ||= {}, need = d => !(d in raw) && d <= now && new Date(d).getUTCDay() !== 0;
-    const take = async d => { const p = await dayPrice(a, code, cache.market, d); if (p || gap(d, now) > 5) raw[d] = p; }; // 최근 5일의 빈 날은 정산이 늦은 것일 수 있어 다시 본다
-    const recent = Array.from({ length: 62 }, (_, i) => plus(now, -i)), year = Array.from({ length: 9 }, (_, i) => plus(now, -369 + i));
-    const month = []; for (let m = 1; m <= 24; m++) { const t = new Date(NOW + 9 * 36e5); t.setUTCDate(1); t.setUTCMonth(t.getUTCMonth() - m); for (const n of [5, 15, 25]) { t.setUTCDate(n); const d = t.toISOString().slice(0, 10); month.push(new Date(d).getUTCDay() ? d : plus(d, 1)); } }
-    let stop = null;
-    await pool([...new Set([...recent, ...year, ...month])].filter(need), 4, async d => { if (stop) return; try { await take(d); } catch (e) { if (e.fatal) stop = e; else log(`  ${it.name} ${d}: ${e.message}`); } });
+    if (code) list.push({ a, it, code, raw: (cache.days ||= {})[a.id] ||= {} }); else { miss.push(it.name); log(`  ${it.name}: 품목코드를 찾지 못했어요`); }
+  }
+  const recent = Array.from({ length: 62 }, (_, i) => plus(now, -i)), past = Array.from({ length: 9 }, (_, i) => plus(now, -369 + i)); // 최근 두 달, 작년 이맘때
+  for (let m = 1; m <= 24; m++) { // 지난 24개월에서 달마다 사흘씩
+    const t = new Date(NOW + 9 * 36e5); t.setUTCDate(1); t.setUTCMonth(t.getUTCMonth() - m);
+    for (const n of [5, 15, 25]) { t.setUTCDate(n); const d = t.toISOString().slice(0, 10); past.push(new Date(d).getUTCDay() ? d : plus(d, 1)); }
+  }
+  let stop = null;
+  for (const days of [recent, past]) for (const { a, it, code, raw } of list) { // 두 품목의 최근 값부터 채우고, 남는 시간에 지난 자료를 모은다
+    await pool([...new Set(days)].filter(d => !(d in raw) && new Date(d).getUTCDay() !== 0), 4, async d => {
+      if (stop) return;
+      try { const p = await dayPrice(a, code, cache.market, d); if (p || gap(d, now) > 5) raw[d] = p; } // 최근 5일의 빈 날은 정산이 늦은 것일 수 있어 다시 본다
+      catch (e) { if (e.fatal) stop = e; else log(`  ${it.name} ${d}: ${e.message}`); }
+    });
+  }
+  if (stop) log(`  ${stop.message}`);
+  for (const { a, it, raw } of list) {
     const days = settle(a, raw), d = Object.keys(days).sort(), last = d.at(-1);
-    if (!last || gap(last, now) > 12) { miss.push(it.name); log(`  ${it.name}: 최근 경매 자료가 없어요${stop ? '. ' + stop.message : ''}`); if (stop) throw stop; continue; }
+    if (!last || gap(last, now) > 12) { miss.push(it.name); log(`  ${it.name}: 최근 경매 자료가 없어요`); continue; }
     const w = d.filter(x => gap(x, plus(last, -7)) <= 3).sort((x, y) => gap(x, plus(last, -7)) - gap(y, plus(last, -7)))[0];
     it.auction = { unit: '1kg', base: 1000, kind: 'g', date: last, price: days[last], d1: days[d.at(-2)] ?? null, w1: days[w] ?? null, m1: around(days, plus(last, -30)), y1: around(days, plus(last, -365)), series: d.filter(x => gap(x, last) <= 60).map(x => [x, days[x]]) };
     const ym = {}; for (const x of d) if (gap(x, now) < 760) (ym[x.slice(0, 4) + x.slice(5, 7)] ||= []).push(days[x]);
     it.season = index(Object.entries(ym).map(([k, v]) => [k, median(v)]), '경매가 최근 2년') || it.season;
     it.sources = SOURCE.auction; it.note = '가락시장에서 그날 거래된 모든 등급의 1kg 평균가예요.';
     log(`  ${it.name}: ${last} 경매 1kg ${days[last]}원 (모은 날 ${d.length}일)`);
-    if (stop) log(`  ${stop.message}`);
   }
+  if (stop && miss.length === AUCTION.length) throw stop;
   return miss;
 }
 
@@ -195,7 +207,7 @@ if (!KEY) { console.error('DATA_GO_KR_KEY가 비어 있어요. GitHub 저장소�
 const data = JSON.parse(await readFile(DATA, 'utf8')), cache = await readFile(CACHE, 'utf8').then(JSON.parse).catch(() => ({}));
 const name = id => data.items.find(x => x.id === id).name, missed = [], failed = [];
 for (const [label, run, ids] of [['KAMIS 시세', () => survey(data), SURVEY.map(x => x.id)], ['가락시장 경매', () => auction(data, cache), AUCTION.map(x => x.id)]]) {
-  try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.map(name)); console.error(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
+  try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
 }
 await mkdir(new URL('.', CACHE), { recursive: true });
 await writeFile(CACHE, JSON.stringify(cache));
