@@ -10,7 +10,7 @@ const KEY = (process.env.DATA_GO_KR_KEY || '').trim();
 const DATA = new URL('../public/data.json', import.meta.url), CACHE = new URL('../cache/auction.json', import.meta.url);
 const NOW = process.env.NOW ? Date.parse(process.env.NOW) : Date.now();
 const WAIT = (process.env.RETRY_WAIT || '1500,5000,12000').split(',').map(Number); // 연결이 끊기면 이만큼씩(밀리초) 쉬었다가 다시 부른다
-const MAX_CALLS = Number(process.env.MAX_CALLS || 700), DEADLINE = Date.now() + Number(process.env.MAX_MINUTES || 12) * 6e4;
+const MAX_CALLS = Number(process.env.MAX_CALLS || 4000), DEADLINE = Date.now() + Number(process.env.MAX_MINUTES || 24) * 6e4;
 
 const SURVEY = [
   { id: 'lettuce', item: /^상추/, variety: [/청/], box: true }, // box: 상자째 사는 품목. 달마다의 흐름도 도매가로 모은다
@@ -262,6 +262,22 @@ if (failed.length < 2) {
   data.missed = [...new Set(missed)].filter(n => !(n === kiwi.name && (ok(kiwi.retail) || ok(kiwi.auction)))); // 키위는 소매와 경매 가운데 하나만 받아도 된다
   await writeFile(DATA, JSON.stringify(data));
 }
+/* 임시: 알림 기준을 맞추려고 지난 1년 남짓의 시세를 한 번 받아 둔다. 다음 판에서 지운다 */
+try {
+  const out = { at: kst() }, all = await rows('recent/price', { returnType: 'JSON' }), from = 430;
+  for (const w of SURVEY.slice(0, 2)) for (const [k, re] of [['wholesale', /도매/], ['retail', /소매/]]) {
+    const r = all.find(r => re.test(r.se_nm) && w.item.test(String(r.item_nm).trim()) && w.variety[0].test(String(r.vrty_nm).trim()) && /^상품?$/.test(String(r.grd_nm).trim()));
+    const by = {}, reg = {};
+    for (let i = 0; i * 62 < from; i++) for (const x of await rows('perDay/price', { returnType: 'JSON', 'cond[se_cd::EQ]': r.se_cd, 'cond[ctgry_cd::EQ]': r.ctgry_cd, 'cond[item_cd::EQ]': r.item_cd, 'cond[vrty_cd::EQ]': r.vrty_cd, 'cond[grd_cd::EQ]': r.grd_cd, 'cond[exmn_ymd::GTE]': digits(plus(kst(), -i * 62 - 61)), 'cond[exmn_ymd::LTE]': digits(plus(kst(), -i * 62)) })) {
+      const d = iso(x.exmn_ymd), v = num(x.exmn_dd_prc); if (d && v) { (by[d] ||= []).push(v); const g = String(x.orgnl_reg_dt ?? ''); if (g > (reg[d] || '')) reg[d] = g; } }
+    (out[w.id] ||= {})[k] = Object.entries(by).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([d, v]) => [d, Math.round(mean(v)), v.length, reg[d]]);
+    log(`  1년 자료 ${w.id} ${k}: ${out[w.id][k].length}일`);
+  }
+  const raw = { ...cache.days?.iceberg }, days = Array.from({ length: from }, (_, i) => plus(kst(), -i)).filter(d => !(d in raw) && new Date(d).getUTCDay());
+  await pool(days, 5, async d => { try { raw[d] = await dayPrice(AUCTION[0], cache.codes.iceberg, cache.market, d); } catch (e) { log(`  ${d} ${e.message}`); } });
+  out.iceberg = Object.entries(settle(AUCTION[0], raw)).sort((a, b) => a[0] < b[0] ? -1 : 1); log(`  1년 자료 양상추 경매: ${out.iceberg.length}일`);
+  await writeFile(new URL('study.json', CACHE), JSON.stringify(out));
+} catch (e) { log(`  1년 자료를 받지 못했어요. ${e.message}`); }
 log(`API 호출 ${calls}번. ${failed.length ? failed.join(', ') + ' 실패' : '모두 받았어요'}`);
 if (failed.length === 1 && process.env.GITHUB_ACTIONS) log(`::warning::${failed[0]}를 받지 못해 지난 값을 그대로 뒀어요`);
 process.exit(failed.length === 2 ? 1 : 0); // 둘 다 실패했을 때만 실행 실패로 남겨 GitHub가 메일로 알리게 한다
