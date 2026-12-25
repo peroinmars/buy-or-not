@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>살래말래</title>
+<meta name="description" content="샌드위치 채소와 키위 시세를 작년 이맘때와 비교해 보여 줘요.">
+<meta name="claude:search" content="샌드위치와 키위주스에 들어가는 청상추, 양상추, 토마토, 적채, 키위의 시세를 보는 앱이에요. 샌드위치 단면처럼 쌓인 색 띠의 두께와 별점으로 작년 이맘때보다 비싼지 싼지를, 화살표로 요즘 오르는지 내리는지를 보여 주고, 품목을 누르면 최근 흐름과 달마다의 흐름, 마트 가격 비교 계산기가 나와요. 채소 시세, 식자재 가격표, 장보기 시세판이라고도 불러요.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17150f" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="살래말래">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <main id="home">
+    <header class="bun top">
+      <p class="bar"><b>살래말래</b><span id="asof">시세를 불러오고 있어요</span></p>
+      <h1 id="finding">오늘의 채소 시세</h1>
+      <p id="tip"></p>
+    </header>
+    <nav id="layers" aria-label="샌드위치 채소"></nav>
+    <div class="bun bottom"><p>층이 얇고 별이 많을수록 작년 이맘때보다 싸요</p></div>
+    <nav id="juice" aria-label="주스 재료"></nav>
+    <footer>
+      <p id="status"></p>
+      <p id="install" hidden>사파리에서 공유 버튼을 누르고 ‘홈 화면에 추가’를 고르면 앱처럼 열려요.</p>
+    </footer>
+  </main>
+  <section id="detail" aria-label="품목 자세히" tabindex="-1" hidden></section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
