@@ -1,0 +1,17 @@
+{
+  "name": "sallaemallae-dev",
+  "private": true,
+  "type": "module",
+  "description": "살래말래를 고칠 때 쓰는 도구. 앱에는 들어가지 않는다",
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node test/crypto.mjs && node test/flow.mjs && node test/screen.mjs && node test/collect.mjs",
+    "rules": "node rules.mjs",
+    "fonts": "test -d .venv || (python3 -m venv .venv && .venv/bin/pip -q install fonttools brotli); .venv/bin/python fonts.py"
+  },
+  "devDependencies": {
+    "@kfonts/nanum-square-round": "0.2.0",
+    "http_ece": "^1.2.3",
+    "playwright-core": "^1.55.0"
+  }
+}

@@ -225,12 +225,12 @@ async function auction(data, cache) {
     const t = new Date(NOW + 9 * 36e5); t.setUTCDate(1); t.setUTCMonth(t.getUTCMonth() - m);
     for (const n of [5, 15, 25]) { t.setUTCDate(n); const d = t.toISOString().slice(0, 10); past.push(new Date(d).getUTCDay() ? d : plus(d, 1)); }
   }
-  let stop = null;
+  let stop = null, asked = 0, lost = 0;
   for (const days of [recent, past]) for (const { a, it, code, raw } of list) { // 두 품목의 최근 값부터 채우고, 남는 시간에 지난 자료를 모은다
     await pool([...new Set(days)].filter(d => !(d in raw) && new Date(d).getUTCDay() !== 0), 4, async d => {
-      if (stop) return;
+      if (stop) return; asked++;
       try { const p = await dayPrice(a, code, cache.market, d); if (p || gap(d, now) > 10) raw[d] = p; } // 최근 열흘의 빈 날은 정산이 늦은 것일 수 있어 다시 본다
-      catch (e) { if (e.fatal) stop = e; else log(`  ${it.name} ${d}: ${e.message}`); }
+      catch (e) { lost++; if (e.fatal) stop = e; else if (lost <= 3) log(`  ${it.name} ${d}: ${e.message}`); }
     });
   }
   if (stop) log(`  ${stop.message}`);
@@ -246,6 +246,7 @@ async function auction(data, cache) {
     log(`  ${it.name}: ${last} 경매 1kg ${days[last]}원 (모은 날 ${d.length}일, 일주일 전 ${it.auction.w1}원, 한 달 전 ${it.auction.m1}원, 작년 ${it.auction.y1}원)`);
   }
   if (stop && miss.length === AUCTION.length) throw stop;
+  if (asked && lost === asked) throw new ApiError(`물어본 ${asked}번이 모두 실패했어요. 모아 둔 값을 그대로 써요`); // 모아 둔 자료로 화면은 채워지지만, 받은 것으로 치지 않는다
   return miss;
 }
 

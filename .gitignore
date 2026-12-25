@@ -1,0 +1,5 @@
+.DS_Store
+node_modules/
+dev/.venv/
+dev/shots/
+CLAUDE.local.md

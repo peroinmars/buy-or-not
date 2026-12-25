@@ -10,6 +10,8 @@
 - `cache/auction.json`: 이미 받은 경매 자료. 같은 날을 두 번 묻지 않으려고 모아 둡니다.
 - `cache/log.txt`: 마지막으로 시세가 바뀐 때의 기록. 매시간의 기록은 Actions 탭에 남습니다.
 - `cache/phones.json`, `cache/alerts.json`: 알림 받는 폰(주소는 잠겨 있음)과 보낸 알림의 기록
+- `dev/`: 고칠 때 쓰는 시험과 글꼴 도구. 앱에는 들어가지 않습니다. `cd dev && npm install && npm test`
+- `CLAUDE.md`: 이 프로젝트의 규칙과 정해 둔 것, 남은 일. Claude Code가 열 때 읽습니다.
 
 지난 조사일이 비어 있으면 [일별 도,소매 가격정보 조회](https://www.data.go.kr/data/15156057/openapi.do) API로 두 달 치를 채웁니다. 이 API도 공공데이터포털에서 활용신청을 해 두어야 합니다.
 
