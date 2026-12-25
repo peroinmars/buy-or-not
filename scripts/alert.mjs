@@ -14,7 +14,7 @@ export const RULES = {
   iceberg: { from: 'auction', mean: .30, again: .30, unit: '6통', times: 5 }, // 6통은 5kg쯤이라 1kg 값에 5를 곱한다
 };
 /* 맡아 주는 곳. 한 곳이 멈춰도 되게 세 곳에 함께 맡긴다. ntfy.sh는 2026년 12월 17일부터 다른 웹사이트에서 보내는 글을 막아서 쓸 수 없다 */
-const MAIL = (process.env.NTFY || 'https://ntfy.envs.net,https://ntfy.hostux.net,https://ntfy.adminforge.de').split(','), REPO = process.env.GITHUB_REPOSITORY || 'peroinmars/buy-or-not';
+const MAIL = (process.env.NTFY || 'https://ntfy.hostux.net,https://ntfy.adminforge.de,https://ntfy.envs.net').split(','), REPO = process.env.GITHUB_REPOSITORY || 'peroinmars/buy-or-not';
 const SITE = process.env.SITE || `https://${REPO.split('/')[0]}.github.io/${REPO.split('/')[1]}/`;
 const PUSH = /^https:\/\/([a-z0-9-]+\.)*(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)\//; // 알려진 알림 서버로만 보낸다
 const ended = r => r.status === 404 || r.status === 410 || /BadDeviceToken|Unregistered/i.test(r.why); // 알림을 껐거나 앱을 지운 폰, 없는 폰
@@ -81,7 +81,7 @@ async function send(phone, [title, body], id, sender) {
   for (const wait of [0, 2000, 6000]) {
     if (wait) await new Promise(r => setTimeout(r, wait));
     try {
-      const r = await fetch(phone.e, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000), body: encrypt(msg, phone.p, phone.a), headers: { TTL: '86400', Urgency: 'high', Topic: id || 'hello', 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'aes128gcm', Authorization: `vapid t=${jwt}, k=${b64(sender.pub)}` } });
+      const r = await fetch(phone.e, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000), body: encrypt(msg, phone.p, phone.a), headers: { TTL: '86400', Urgency: 'high', 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'aes128gcm', Authorization: `vapid t=${jwt}, k=${b64(sender.pub)}` } });
       last = { status: r.status, why: r.ok ? '' : (await r.text()).replace(/\s+/g, ' ').slice(0, 100) };
       if (r.status < 500 && r.status !== 429) break;
     } catch { /* 잠시 뒤 다시 보낸다 */ }
@@ -96,13 +96,14 @@ export async function alerts({ data, key, now, log, root }) {
   const old = await read('cache/phones.json', {}), gone = Object.fromEntries(Object.entries(old.gone || {}).filter(([, d]) => days(today, d) <= 2)), phones = [];
   for (const x of old.list || []) try { phones.push({ ...unseal(x.box, box), ...x }); } catch { /* 인증키가 바뀌면 옛 등록은 열리지 않는다. 앱을 열면 새 열쇠로 다시 등록된다 */ }
   const drop = (x, r) => { phones.splice(phones.indexOf(x), 1); gone[x.id] = today; log(`  폰 ${x.id.slice(0, 6)}: 알림을 껐거나 지워져서 뺐어요 (${r.status})`); };
-  let sent = 0;
+  let sent = 0; const deaf = [];
   const mail = await Promise.all(MAIL.map(async u => {
     try {
       const r = await fetch(`${u}/${topic}/json?poll=1&since=all`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`응답 ${r.status}`);
       return (await r.text()).split('\n').flatMap(l => { try { const m = JSON.parse(l); return m.event === 'message' && typeof m.message === 'string' ? [m.message] : []; } catch { return []; } }).slice(-60);
-    } catch (e) { log(`  ${new URL(u).host}에 새로 등록한 폰이 있는지 확인하지 못했어요. ${e.message}`); return []; }
+    } catch (e) { deaf.push(`${new URL(u).host} ${e.message}`); return []; }
   }));
+  if (deaf.length) log(`  전달 서비스 ${MAIL.length}곳 중 ${deaf.length}곳을 읽지 못했어요 (${deaf.join(', ')})`);
   for (const m of new Set(mail.flat())) {
     let x; try { x = { ...unseal(m, box), box: m.trim(), at: today }; } catch { continue; } // 남이 넣은 글은 열리지 않는다
     x.id = hash(x.e); if (phones.some(y => y.id === x.id) || gone[x.id]) continue;
