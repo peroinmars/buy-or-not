@@ -31,6 +31,7 @@ const SERVICE = { recent: '최근일자 도,소매가격정보 조회', perDay: 
 
 const kst = (t = NOW) => new Date(t + 9 * 36e5).toISOString().slice(0, 10);
 const plus = (iso, n) => new Date(Date.parse(iso + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const monthAgo = iso => { const [y, m, d] = iso.split('-').map(Number), end = new Date(Date.UTC(y, m - 1, 0)); return end.toISOString().slice(0, 8) + String(Math.min(d, end.getUTCDate())).padStart(2, '0'); }; // 12월 31일의 한 달 전은 11월 30일
 const gap = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
 const digits = v => String(v ?? '').replace(/\D/g, '');
 const iso = v => { const d = digits(v); return d.length >= 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : null; };
@@ -97,8 +98,11 @@ function toPrice(r, old) {
   const date = iso(r.exmn_ymd), price = num(r.exmn_dd_prc);
   if (!date || !price) return null;
   const u = unitOf(r), keep = old && old.unit === u.unit && (old.variety ?? r.vrty_nm) === r.vrty_nm ? old.series || [] : [];
-  const week = num(r.ww1_bfr_prc), day1 = num(r.dd1_bfr_prc), early = []; // 모으기 시작한 첫 며칠은 함께 오는 하루 전, 일주일 전 값으로 흐름을 채운다
-  if (keep.length < 8) { const dow = new Date(date).getUTCDay(); if (week) early.push([plus(date, -7), week]); if (day1 && keep.length < 3 && dow > 1) early.push([plus(date, -1), day1]); }
+  const dow = d => new Date(d).getUTCDay(), day1 = num(r.dd1_bfr_prc), early = []; // 모으기 시작한 첫 며칠은 함께 오는 하루 전, 일주일 전, 한 달 전 값으로 흐름을 채운다
+  if (keep.length < 8) {
+    for (const [d, v] of [[plus(date, -7), num(r.ww1_bfr_prc)], [monthAgo(date), num(r.mm1_bfr_prc)]]) if (v && dow(d) % 6) early.push([d, v]);
+    if (day1 && keep.length < 3 && dow(date) > 1) early.push([plus(date, -1), day1]);
+  }
   const series = [...new Map([...early, ...keep, [date, price]])].sort((a, b) => a[0] < b[0] ? -1 : 1).slice(-120);
   return { ...u, variety: r.vrty_nm, date, price, d1: num(r.dd1_bfr_prc), w1: num(r.ww1_bfr_prc), m1: num(r.mm1_bfr_prc), y1: num(r.yy1_bfr_prc), series };
 }
@@ -119,7 +123,10 @@ async function fill(r, p, old, label) { // 최근 시세에는 하루 전, 일�
     if (off(s) > .02) return log(`  ${label}: 일별 시세 ${got.length}줄의 평균이 발표된 평균과 달라서 쓰지 않았어요 (차이 ${(off(s) * 100).toFixed(1)}%)`);
     p.series = [...new Map([...Object.entries(s), ...known])].sort((a, b) => a[0] < b[0] ? -1 : 1).slice(-120); p.filled = kst(); // 이미 발표된 평균이 있는 날은 그 값을 둔다
     log(`  ${label}: 지난 조사일 ${n}일을 채웠어요 (발표된 평균 ${hit(s).length}일과 맞춰 보니 차이 ${(off(s) * 100).toFixed(1)}%)`);
-  } catch (e) { if (e.fatal) daily = false; log(`  ${label}: 지난 조사일은 다음에 채워요. ${e.message}`); }
+  } catch (e) { // 다른 시세는 받았으니 여기서 막히는 까닭은 거의 이 API의 활용신청이다
+    if (e.fatal) daily = false;
+    log(e.fatal ? `  지난 조사일은 공공데이터포털에서 '${SERVICE.perDay}'를 활용신청하면 채워져요. https://www.data.go.kr/data/15156057/openapi.do (${e.message})` : `  ${label}: 지난 조사일은 다음에 채워요. ${e.message}`);
+  }
 }
 async function seasonOf(r, kind) {
   const y = Number(kst().slice(0, 4)), p = { returnType: 'JSON', 'cond[se_cd::EQ]': r.se_cd, 'cond[ctgry_cd::EQ]': r.ctgry_cd, 'cond[item_cd::EQ]': r.item_cd, 'cond[vrty_cd::EQ]': r.vrty_cd, 'cond[grd_cd::EQ]': r.grd_cd };

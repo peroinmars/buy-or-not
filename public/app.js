@@ -150,7 +150,7 @@ function renderDetail() {
         <label>양<span><input id="f-qty" inputmode="decimal" autocomplete="off" value="${esc(d.qty)}"><em>${cu}</em></span></label></div>
       <div class="res" id="res" aria-live="polite" aria-atomic="true"></div>
       <button class="save" id="save">이 가격 기록하기</button><div id="logs"></div></section>
-    ${s.series?.length > 2 ? `<section><div class="row"><h3>최근 ${kn} 흐름</h3><output id="o-line"></output></div><svg class="plot" id="line" role="img" aria-label="${esc(it.name)} 최근 ${kn}. ${day(s.series[0][0])} ${won(s.series[0][1])}에서 ${day(s.series.at(-1)[0])} ${won(s.series.at(-1)[1])}"></svg></section>` : ''}
+    ${s.series?.length > 2 ? `<section><div class="row"><h3>최근 ${kn} 흐름</h3><output id="o-line"></output></div><svg class="plot" id="line" role="img" aria-label="${esc(it.name)} 최근 ${kn}. ${day(s.series[0][0])} ${won(s.series[0][1])}에서 ${day(s.series.at(-1)[0])} ${won(s.series.at(-1)[1])}"></svg>${s.series.length < 10 ? `<p class="few">아직 ${s.series.length}일 치예요. 조사하는 날마다 하나씩 늘어나요.</p>` : ''}</section>` : ''}
     ${ok.length ? `<section><h3>${mx[0] / mn[0] < 1.2 ? `${ok.length < 12 ? '자료가 있는 달끼리는' : '달마다'} 큰 차이가 없어요` : `${mx[1]}월이 가장 비싸고 ${mn[1]}월이 가장 싼 편이에요`}</h3>
       <div class="mon" id="mon">${idx.map((x, i) => `<button data-m="${i}" class="${i === new Date().getMonth() ? 'cur' : ''}${x ? '' : ' none'}" aria-label="${i + 1}월 ${x ? `평소의 ${(x / 100).toFixed(1)}배` : '자료 없음'}"><i style="height:${x ? (x / mx[0] * 100).toFixed(1) : 0}%"></i>${i + 1}</button>`).join('')}</div>
       <div class="row" style="margin-top:8px"><output id="o-mon"></output></div></section>` : ''}
@@ -221,7 +221,7 @@ function line(s) {
     const t0 = ms(P[0][0]), t1 = ms(P.at(-1)[0]), X = i => l + (ms(P[i][0]) - t0) / (t1 - t0 || 1) * (w - l - r), Y = n => t + (y1 - n) / (y1 - y0) * (h - t - b);
     const at = i => { out.textContent = `${day(P[i][0])} ${won(P[i][1])}`; svg.querySelector('.c').setAttribute('transform', `translate(${X(i)},${Y(P[i][1])})`); svg.querySelector('.v').setAttribute('d', `M${X(i)} ${t - 6}V${h - b}`); };
     svg.innerHTML = `<g stroke="var(--line)" stroke-width="1"><path d="M0 ${Y(hi)}H${w}M0 ${Y(lo)}H${w}"/></g><path class="v" stroke="var(--soft)" stroke-width="1"/>
-      <path d="M${P.map((p, i) => `${X(i).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('L')}" fill="none" stroke="var(--mark)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M${P.map((p, i) => `${X(i).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('L')}" fill="none" stroke="var(--mark)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>${P.length < 10 ? P.map((p, i) => `<circle cx="${X(i).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="4" fill="var(--mark)"/>`).join('') : ''}
       <circle class="c" r="6" fill="var(--mark)" stroke="var(--bg)" stroke-width="2.5"/>
       <g stroke="var(--bg)" stroke-width="4" paint-order="stroke"><text x="2" y="${Y(hi) - 5}">${won(hi)}</text><text x="2" y="${Y(lo) + 15}">${won(lo)}</text></g>
       <text x="0" y="${h - 4}">${day(P[0][0])}</text><text x="${w}" y="${h - 4}" text-anchor="end">${day(P.at(-1)[0])}</text>`;
