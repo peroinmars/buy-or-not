@@ -27,7 +27,7 @@ const SOURCE = {
   survey: [{ name: '한국농수산식품유통공사 KAMIS', url: 'https://www.kamis.or.kr/' }, { name: '공공데이터포털', url: 'https://www.data.go.kr/data/15156063/openapi.do' }],
   auction: [{ name: '전국 공영도매시장 정산정보(가락시장)', url: 'https://www.data.go.kr/data/15141809/openapi.do' }],
 };
-const SERVICE = { recent: '최근일자 도,소매가격정보 조회', perYearMonth: '연월별 도,소매가격정보 조회', katSale: '전국 공영도매시장 정산정보', katCode: '농축수산물 표준코드' };
+const SERVICE = { recent: '최근일자 도,소매가격정보 조회', perDay: '일별 도,소매 가격정보 조회', perYearMonth: '연월별 도,소매가격정보 조회', katSale: '전국 공영도매시장 정산정보', katCode: '농축수산물 표준코드' };
 
 const kst = (t = NOW) => new Date(t + 9 * 36e5).toISOString().slice(0, 10);
 const plus = (iso, n) => new Date(Date.parse(iso + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
@@ -102,6 +102,25 @@ function toPrice(r, old) {
   const series = [...new Map([...early, ...keep, [date, price]])].sort((a, b) => a[0] < b[0] ? -1 : 1).slice(-120);
   return { ...u, variety: r.vrty_nm, date, price, d1: num(r.dd1_bfr_prc), w1: num(r.ww1_bfr_prc), m1: num(r.mm1_bfr_prc), y1: num(r.yy1_bfr_prc), series };
 }
+let daily = true; // 일별 시세 활용신청이 없으면 이번 실행에서는 다시 부르지 않는다
+async function fill(r, p, old, label) { // 최근 시세에는 하루 전, 일주일 전처럼 띄엄띄엄한 값만 있어서, 지난 두 달의 조사일은 일별 시세로 채운다
+  if (old?.filled) p.filled = old.filled;
+  if (!daily || (p.filled && gap(p.filled, kst()) < 7)) return;
+  const from = plus(p.date, -60), q = { returnType: 'JSON', 'cond[se_cd::EQ]': r.se_cd, 'cond[ctgry_cd::EQ]': r.ctgry_cd, 'cond[item_cd::EQ]': r.item_cd, 'cond[vrty_cd::EQ]': r.vrty_cd, 'cond[grd_cd::EQ]': r.grd_cd };
+  try {
+    let got = await rows('perDay/price', { ...q, 'cond[exmn_ymd::GTE]': digits(from), 'cond[exmn_ymd::LTE]': digits(p.date) });
+    if (!got.length) got = await rows('perDay/price', { ...q, 'cond[exmn_ymd::GTE]': from, 'cond[exmn_ymd::LTE]': p.date });
+    const by = {}; // 조사일 → 도시 → 시장마다의 값
+    for (const x of got) { const d = iso(x.exmn_ymd), v = num(x.exmn_dd_prc); if (d && v && unitOf(x).unit === p.unit) ((by[d] ||= {})[x.sgg_nm] ||= []).push(v); }
+    const avg = f => Object.fromEntries(Object.entries(by).map(([d, c]) => [d, Math.round(f(c))])), known = p.series;
+    const ways = [c => mean(Object.values(c).flat()), c => mean(Object.values(c).map(mean))].map(avg); // 시장마다 똑같이 치는 평균, 도시마다 똑같이 치는 평균
+    const hit = s => known.filter(([d]) => s[d]), off = s => hit(s).length ? mean(hit(s).map(([d, v]) => Math.abs(s[d] / v - 1))) : 1;
+    const s = off(ways[0]) <= off(ways[1]) ? ways[0] : ways[1], n = Object.keys(s).filter(d => !known.some(k => k[0] === d)).length;
+    if (off(s) > .02) return log(`  ${label}: 일별 시세 ${got.length}줄의 평균이 발표된 평균과 달라서 쓰지 않았어요 (차이 ${(off(s) * 100).toFixed(1)}%)`);
+    p.series = [...new Map([...Object.entries(s), ...known])].sort((a, b) => a[0] < b[0] ? -1 : 1).slice(-120); p.filled = kst(); // 이미 발표된 평균이 있는 날은 그 값을 둔다
+    log(`  ${label}: 지난 조사일 ${n}일을 채웠어요 (발표된 평균 ${hit(s).length}일과 맞춰 보니 차이 ${(off(s) * 100).toFixed(1)}%)`);
+  } catch (e) { if (e.fatal) daily = false; log(`  ${label}: 지난 조사일은 다음에 채워요. ${e.message}`); }
+}
 async function seasonOf(r, kind) {
   const y = Number(kst().slice(0, 4)), p = { returnType: 'JSON', 'cond[se_cd::EQ]': r.se_cd, 'cond[ctgry_cd::EQ]': r.ctgry_cd, 'cond[item_cd::EQ]': r.item_cd, 'cond[vrty_cd::EQ]': r.vrty_cd, 'cond[grd_cd::EQ]': r.grd_cd };
   let got = await rows('perYearMonth/price', { ...p, 'cond[exmn_ym::GTE]': `${y - 4}01`, 'cond[exmn_ym::LTE]': `${y}12` });
@@ -136,6 +155,8 @@ async function survey(data) {
       whole.season = it.wholesale?.season;
       if (!whole.season?.at || gap(whole.season.at, kst()) >= 7) try { whole.season = await seasonOf(W, '도매가') || whole.season; } catch (e) { log(`  ${it.name} 월별 도매 자료는 지난 값을 둬요. ${e.message}`); }
     }
+    if (whole) await fill(W, whole, it.wholesale, `${it.name} 도매가`);
+    await fill(R, retail, it.retail, `${it.name} 소매가`);
     it.retail = retail; if (whole) it.wholesale = whole; else delete it.wholesale;
     if (w.show) it.variety = retail.variety;
     if (!it.season?.at || gap(it.season.at, kst()) >= 7) try { it.season = await seasonOf(R, '소매가') || it.season; } catch (e) { log(`  ${it.name} 월별 자료는 지난 값을 둬요. ${e.message}`); }
