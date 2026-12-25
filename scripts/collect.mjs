@@ -213,6 +213,18 @@ async function auction(data, cache) {
   return miss;
 }
 
+/* 양상추와 적채가 한 상자에 몇 통씩 올라오는지 한 번 살펴본다 (임시) */
+async function peek(cache) {
+  for (const id of ['iceberg', 'cabbage']) for (const span of [['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24'], ['2026-08-05', '2026-08-12'], ['2025-12-23', '2025-12-24']]) {
+    const by = {}, c = cache.codes[id]; let all = 0, keys = null;
+    for (const date of span) for (const x of await rows('katSale/trades', { returnType: 'json', 'cond[trd_clcln_ymd::EQ]': date, 'cond[whsl_mrkt_cd::EQ]': cache.market, 'cond[gds_lclsf_cd::EQ]': c.l, 'cond[gds_mclsf_cd::EQ]': c.m })) {
+      keys ||= Object.keys(x).join(' '); const kg = num(x.unit_tot_qty) || 0, k = (by[`${Number(x.unit_qty)}${x.unit_nm} ${x.pkg_nm} ${x.sz_nm}`.replace(/\s+/g, ' ')] ||= { n: 0, kg: 0, won: 0 }); k.n++; k.kg += kg; k.won += num(x.totprc) || 0; all += kg;
+    }
+    log(`  ${id} ${span[0]}~${span.at(-1)} ${Math.round(all)}kg: ${Object.entries(by).sort((a, b) => b[1].kg - a[1].kg).slice(0, 22).map(([n, k]) => `${n} ${(k.kg / all * 100).toFixed(1)}% ${Math.round(k.won / k.kg)}원/kg`).join(' | ')}`);
+    if (id === 'iceberg' && span[0] === '2026-12-21') log(`  항목: ${keys}`);
+  }
+}
+
 /* ---------- 실행 ---------- */
 if (!KEY) { console.error('DATA_GO_KR_KEY가 비어 있어요. GitHub 저장소의 Secrets에 인증키를 넣어 주세요.'); process.exit(1); }
 const data = JSON.parse(await readFile(DATA, 'utf8')), cache = await readFile(CACHE, 'utf8').then(JSON.parse).catch(() => ({}));
@@ -220,6 +232,7 @@ const name = id => data.items.find(x => x.id === id).name, missed = [], failed =
 for (const [label, run, ids] of [['KAMIS 시세', () => survey(data), SURVEY.map(x => x.id)], ['가락시장 경매', () => auction(data, cache), AUCTION.map(x => x.id)]]) {
   try { missed.push(...await run()); } catch (e) { failed.push(label); missed.push(...ids.filter(id => label.startsWith('KAMIS') || !data.items.find(x => x.id === id).retail).map(name)); log(`${label}를 받지 못했어요. ${e instanceof ApiError ? e.message : e.stack}`); }
 }
+try { await peek(cache); } catch (e) { log(`상자 살펴보기 실패: ${e.message}`); }
 await mkdir(new URL('.', CACHE), { recursive: true });
 await writeFile(CACHE, JSON.stringify(cache));
 if (failed.length < 2) {
